@@ -10,7 +10,13 @@ import { createConnection } from 'typeorm';
 
 import '##/platform/container';
 import loggerHttp from './middlewares/loggerHttp';
-import rateLimiter from './middlewares/rateLimiter';
+import { heavyConcurrencyLimiter, lightConcurrencyLimiter } from './middlewares/concurrencyLimiter';
+import {
+  heavyPerIpRateLimiter,
+  publicGlobalRateLimiter,
+  publicPerIpRateLimiter,
+} from './middlewares/rateLimiter';
+import { parseTrustProxy } from './middlewares/routeTier';
 import routes from './routes';
 
 class Server {
@@ -18,6 +24,7 @@ class Server {
 
   constructor() {
     this.app = express();
+    this.app.set('trust proxy', parseTrustProxy(process.env.API_TRUST_PROXY));
     this.middlewares();
     this.app.use(routes);
 
@@ -30,7 +37,11 @@ class Server {
     this.app.use(helmet());
     this.app.use(bodyParser.json());
     this.app.use(cors());
-    this.app.use(rateLimiter);
+    this.app.use(publicPerIpRateLimiter);
+    this.app.use(heavyPerIpRateLimiter);
+    this.app.use(publicGlobalRateLimiter);
+    this.app.use(heavyConcurrencyLimiter);
+    this.app.use(lightConcurrencyLimiter);
 
     if (process.env.NODE_ENV !== 'development') {
       this.app.use(loggerHttp);

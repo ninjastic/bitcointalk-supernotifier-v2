@@ -1,9 +1,10 @@
 import { container } from 'tsyringe';
-import { getManager } from 'typeorm';
 
 import GetCacheService from '##/platform/cache/providers/services/GetCacheService';
 import SaveCacheService from '##/platform/cache/providers/services/SaveCacheService';
 import esClient from '##/platform/elasticsearch/client';
+
+import { getBoardsByIdMap } from './boardsCache';
 
 interface Params {
   author_uid: number;
@@ -74,34 +75,12 @@ export default class GetUserPostsDataService {
 
     const boardsData = (results.aggregations.boards as any).buckets;
 
-    const boards = await Promise.all(
-      boardsData.map(async (board) => {
-        const cachedBoardsData = await getCache.execute(
-          `boardsRecursive:${board.key}:${author_uid}:${from}:${to}`,
-        );
-
-        if (cachedBoardsData) {
-          return cachedBoardsData;
-        }
-
-        const query = await getManager().query(
-          'WITH RECURSIVE child_board AS (SELECT board_id, name, parent_id FROM boards where board_id = $1 UNION SELECT b.board_id, b.name, b.parent_id FROM boards b INNER JOIN child_board c ON b.parent_id = c.board_id ) SELECT * FROM child_board',
-          [board.key],
-        );
-
-        const { name } = query[0];
-        const data = { name, key: board.key, count: board.doc_count };
-
-        await saveCache.execute(
-          `boardsRecursive:${board.key}:${author_uid}:${from}:${to}`,
-          data,
-          'EX',
-          604800,
-        );
-
-        return data;
-      }),
-    );
+    const boardsById = await getBoardsByIdMap();
+    const boards = boardsData.map((board) => ({
+      name: boardsById.get(Number(board.key))?.name ?? null,
+      key: board.key,
+      count: board.doc_count,
+    }));
 
     const organized = {
       hits: results.hits,

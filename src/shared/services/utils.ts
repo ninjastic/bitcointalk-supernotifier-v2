@@ -8,8 +8,6 @@ import type { MentionType } from '##/platform/queues/types/telegram';
 import bs58 from 'bs58';
 import { load } from 'cheerio';
 import JSsha from 'jssha';
-import fs from 'node:fs';
-import path from 'node:path';
 import { container } from 'tsyringe';
 
 import SetUserBlockedService from '##/apps/telegram/services/SetUserBlockedService';
@@ -72,21 +70,8 @@ export async function queueRepeatableFunction(fn: () => Promise<any>, ms: number
   }
 }
 
-interface CensorJsonType {
-  postAddresses: string[];
-  postIds: number[];
-  topicIds: number[];
-}
-
-export function getCensorJSON(): CensorJsonType {
-  try {
-    const absolutePath = path.resolve(path.resolve(__dirname, '..', '..', '..', 'censor.json'));
-    const fileContent = fs.readFileSync(absolutePath, 'utf-8');
-    return JSON.parse(fileContent) as CensorJsonType;
-  } catch (error) {
-    return {} as CensorJsonType;
-  }
-}
+export type { CensorJsonType } from './censorCache';
+export { getCensorJSON, invalidateCensorJSONCache } from './censorCache';
 
 export const escapeUsername = (text: string): string =>
   text.replace(/([.*+?^${}()|[\]\\<>])/g, '\\$1');

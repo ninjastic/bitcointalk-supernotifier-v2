@@ -8,6 +8,7 @@ import '##/platform/container';
 
 import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
 
+import { invalidateBoardsCache } from '##/modules/posts/services/boardsCache';
 import api from '##/shared/services/api';
 
 const spinner = ora();
@@ -122,6 +123,7 @@ export async function syncBoards(): Promise<void> {
 
   if (missingBoards.length) {
     await scrapeBoards(missingBoards);
+    invalidateBoardsCache();
     await cacheRepository.invalidateByPrefix('boards:*');
     spinner.succeed('Synced!');
   } else {

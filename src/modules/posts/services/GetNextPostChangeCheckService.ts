@@ -1,21 +1,17 @@
-import { inject, injectable } from 'tsyringe';
+import { injectable } from 'tsyringe';
 
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
-
+/**
+ * Post rescrapes are scheduled under `rescrapePost:*` keys (see PostScraper), which are
+ * consumed by the checker worker. Nothing writes `RescrapeForChanges:*` keys anymore, so
+ * there is nothing to look up (and no reason to scan Redis for it on a public request).
+ */
 @injectable()
 export default class GetNextPostChangeCheckService {
-  constructor(
-    @inject('CacheRepository')
-    private cacheRepository: ICacheProvider,
-  ) {}
-
   public async execute({ post_id }: { post_id: number }): Promise<number | undefined> {
-    const data = await this.cacheRepository.recoverByPrefix<{ time: number }>(
-      `RescrapeForChanges:*:${post_id}`,
-    );
+    if (!Number.isFinite(Number(post_id))) {
+      return undefined;
+    }
 
-    const nextCheck = data && data.length ? data[0].time : undefined;
-
-    return nextCheck;
+    return undefined;
   }
 }

@@ -13,6 +13,9 @@ interface SaveManyData {
   time?: number;
 }
 
+const SCAN_COUNT = 200;
+const PIPELINE_CHUNK_SIZE = 500;
+
 export default class RedisProvider implements ICacheProvider {
   private client: RedisClient;
 
@@ -84,22 +87,46 @@ export default class RedisProvider implements ICacheProvider {
     return values;
   }
 
+  private async scanKeys(pattern: string): Promise<string[]> {
+    const keys = new Set<string>();
+    let cursor = '0';
+
+    do {
+      const [nextCursor, batch] = await this.client.scan(
+        cursor,
+        'MATCH',
+        pattern,
+        'COUNT',
+        SCAN_COUNT,
+      );
+      cursor = nextCursor;
+
+      for (const key of batch) {
+        keys.add(key);
+      }
+    } while (cursor !== '0');
+
+    return Array.from(keys);
+  }
+
   public async recoverByPrefix<T>(prefix: string): Promise<T[]> {
-    const keys = await this.client.keys(prefix);
+    const keys = await this.scanKeys(prefix);
 
     if (keys.length === 0) {
       return [];
     }
 
-    const pipeline = this.client.pipeline();
-
-    keys.forEach((key) => {
-      pipeline.get(key);
-    });
-
     const values: T[] = [];
 
-    await pipeline.exec((_err, result) => {
+    for (let i = 0; i < keys.length; i += PIPELINE_CHUNK_SIZE) {
+      const pipeline = this.client.pipeline();
+
+      keys.slice(i, i + PIPELINE_CHUNK_SIZE).forEach((key) => {
+        pipeline.get(key);
+      });
+
+      const result = await pipeline.exec();
+
       result.forEach((res) => {
         if (res[0]) {
           return;
@@ -112,7 +139,7 @@ export default class RedisProvider implements ICacheProvider {
           values.push(parsed);
         }
       });
-    });
+    }
 
     return values;
   }
@@ -122,14 +149,20 @@ export default class RedisProvider implements ICacheProvider {
   }
 
   public async invalidateByPrefix(prefix: string): Promise<void> {
-    const keys = await this.client.keys(prefix);
+    const keys = await this.scanKeys(prefix);
 
-    const pipeline = this.client.pipeline();
+    if (keys.length === 0) {
+      return;
+    }
 
-    keys.forEach((key) => {
-      pipeline.del(key);
-    });
+    for (let i = 0; i < keys.length; i += PIPELINE_CHUNK_SIZE) {
+      const pipeline = this.client.pipeline();
 
-    await pipeline.exec();
+      keys.slice(i, i + PIPELINE_CHUNK_SIZE).forEach((key) => {
+        pipeline.del(key);
+      });
+
+      await pipeline.exec();
+    }
   }
 }

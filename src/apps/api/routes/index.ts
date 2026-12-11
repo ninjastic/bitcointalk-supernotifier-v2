@@ -10,6 +10,7 @@ import notFoundRouter from './notFoundRouter';
 import notificationRouter from './notificationRouter';
 import postsRouter from './postsRouter';
 import usersRouter from './usersRouter';
+import { notificationRateLimiter } from '../middlewares/rateLimiter';
 
 const routes = Router();
 
@@ -21,7 +22,7 @@ routes.use('/alerts', alertsRouter);
 routes.use('/merits', meritsRouter);
 routes.use('/bpip', bpipRouter);
 routes.use('/meta', metaRouter);
-routes.use('/notification', notificationRouter);
+routes.use('/notification', notificationRateLimiter, notificationRouter);
 
 routes.use(notFoundRouter);
 

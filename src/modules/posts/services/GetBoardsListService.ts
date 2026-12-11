@@ -1,67 +1,17 @@
-import { getManager } from 'typeorm';
-
 import type Board from '../infra/typeorm/entities/Board';
+import type { OrganizedBoardNode } from './boardsCache';
 
-const findAndInsertIntoChildren = (boardsArr, boardToInsert) => {
-  let parentIndex = boardsArr.findIndex((organized) => organized.value === boardToInsert.parent_id);
-
-  if (parentIndex !== -1) {
-    boardsArr[parentIndex].children.push({
-      title: boardToInsert.name,
-      value: boardToInsert.board_id,
-      parent: boardToInsert.parent_id,
-      children: [],
-    });
-    return;
-  }
-
-  parentIndex = boardsArr.findIndex((organized) => {
-    if (!organized.children.length) {
-      return false;
-    }
-
-    return organized.children.find((child) => child.parent_id === boardToInsert.board_id);
-  });
-
-  if (parentIndex !== -1) {
-    boardsArr[parentIndex].children.push({
-      title: boardToInsert.name,
-      value: boardToInsert.board_id,
-      parent: boardToInsert.parent_id,
-      children: [],
-    });
-  }
-
-  boardsArr.forEach((board) => {
-    board.children.forEach((child) => {
-      findAndInsertIntoChildren([child], boardToInsert);
-    });
-  });
-};
+import { getBoardsOrganized, getBoardsRaw } from './boardsCache';
 
 export default class GetBoardsListService {
-  public async execute(raw = false): Promise<Board[]> {
-    const boards = await getManager().query('select board_id, name, parent_id from boards;');
-
+  public async execute(raw: true): Promise<Board[]>;
+  public async execute(raw?: false): Promise<OrganizedBoardNode[]>;
+  public async execute(raw: boolean): Promise<Board[] | OrganizedBoardNode[]>;
+  public async execute(raw = false): Promise<Board[] | OrganizedBoardNode[]> {
     if (raw) {
-      return boards;
+      return getBoardsRaw();
     }
 
-    const organizedBoards = [];
-
-    boards.forEach((board) => {
-      if (!board.parent_id) {
-        organizedBoards.push({
-          title: board.name,
-          value: board.board_id,
-          parent_id: board.parent_id,
-          children: [],
-        });
-      }
-
-      findAndInsertIntoChildren(organizedBoards, board);
-    });
-
-    return organizedBoards;
+    return getBoardsOrganized();
   }
 }

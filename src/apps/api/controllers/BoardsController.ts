@@ -1,18 +1,13 @@
 import type { Request, Response } from 'express';
 
 import Joi from 'joi';
-import { container } from 'tsyringe';
 
 import GetBoardsListService from '../../../modules/posts/services/GetBoardsListService';
-import GetCacheService from '##/platform/cache/providers/services/GetCacheService';
-import SaveCacheService from '##/platform/cache/providers/services/SaveCacheService';
 import logger from '##/platform/logging/logger';
 
 export default class BoardsController {
   public async index(request: Request, response: Response): Promise<Response> {
     const getBoardsList = new GetBoardsListService();
-    const getCache = container.resolve(GetCacheService);
-    const saveCache = container.resolve(SaveCacheService);
 
     const query = request.query as unknown as { raw: string };
 
@@ -33,37 +28,13 @@ export default class BoardsController {
     const raw = query.raw === '1' || String(query.raw).toLowerCase() === 'true';
 
     try {
-      const savedCache = await getCache.execute(`boards:${raw ? 'raw' : 'organized'}`);
+      const data = await getBoardsList.execute(raw);
 
-      if (savedCache) {
-        return response.json(savedCache);
-      }
-
-      if (raw) {
-        const data = await getBoardsList.execute(true);
-
-        const result = {
-          result: 'success',
-          message: null,
-          data,
-        };
-
-        await saveCache.execute('boards:raw', result);
-
-        return response.json(result);
-      }
-
-      const data = await getBoardsList.execute();
-
-      const result = {
+      return response.json({
         result: 'success',
         message: null,
         data,
-      };
-
-      await saveCache.execute('boards:organized', result);
-
-      return response.json(result);
+      });
     } catch (error) {
       logger.error({
         error,
