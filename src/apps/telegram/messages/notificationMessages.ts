@@ -1,13 +1,11 @@
-import type Merit from '##/modules/merits/infra/typeorm/entities/Merit';
-import type ModLog from '##/modules/modlog/infra/typeorm/entities/ModLog';
-import type AdvancedMatch from '##/modules/posts/infra/typeorm/entities/AdvancedMatch';
-import type Post from '##/modules/posts/infra/typeorm/entities/Post';
-import type Topic from '##/modules/posts/infra/typeorm/entities/Topic';
-import type TrackedBoard from '##/modules/posts/infra/typeorm/entities/TrackedBoard';
+import type { TrackedBoardWithRelations } from '##/domain/tracking/tracked-boards';
+import type { TopicWithPost } from '##/domain/posts/topics';
+import type { AdvancedMatchWithRelations, Merit, ModLog, Post } from '##/platform/db/types';
 
-import getSponsorPhrase from '##/apps/telegram/services/get-sponsor-phrase';
 import escape from 'escape-html';
 import pluralize from 'pluralize';
+
+import { getSponsorPhrase } from '##/apps/telegram/send';
 
 function postUrl(post: Pick<Post, 'topic_id' | 'post_id'>): string {
   return `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
@@ -60,14 +58,14 @@ export function buildTrackedTopicNotificationMessage(
 
 export function buildTrackedBoardNotificationMessage(
   post: Post,
-  trackedBoard: TrackedBoard,
+  trackedBoard: TrackedBoardWithRelations,
   content: string,
   postLength: number,
   telegramId: string,
 ): string {
   return (
     `<b>📝 New board topic</b>` +
-    `<p><u>${escape(trackedBoard.board.name)}</u></p><br>` +
+    `<p><u>${escape(trackedBoard.board?.name ?? String(trackedBoard.board_id))}</u></p><br>` +
     `${authorLine(post.author, postUrl(post), post.title)}
 <blockquote>${preview(content, postLength)}</blockquote>` +
     sponsorFooter(telegramId)
@@ -105,7 +103,7 @@ export function buildTrackedPhraseNotificationMessage(
   );
 }
 
-function advancedMatchSummary(advancedMatch: AdvancedMatch): string {
+function advancedMatchSummary(advancedMatch: AdvancedMatchWithRelations): string {
   const authorPart = advancedMatch.authors?.length
     ? `authors: ${advancedMatch.authors.map((a) => a.author).join(', ')}`
     : null;
@@ -130,7 +128,7 @@ function advancedMatchSummary(advancedMatch: AdvancedMatch): string {
 
 export function buildAdvancedMatchNotificationMessage(
   post: Post,
-  advancedMatch: AdvancedMatch,
+  advancedMatch: AdvancedMatchWithRelations,
   content: string,
   postLength: number,
   telegramId: string,
@@ -146,7 +144,7 @@ export function buildAdvancedMatchNotificationMessage(
 
 export function buildMeritNotificationMessage(
   telegramId: string,
-  merit: Merit,
+  merit: Merit & { post?: Post | null },
   totalMeritCount: number,
   scrapedPostTitle: string | null,
 ): string {
@@ -155,12 +153,12 @@ export function buildMeritNotificationMessage(
 
   return (
     `⭐️ +<b>${amount}</b> ${pluralize('merit', amount)} from <b>${escape(sender)}</b>${total}` +
-    `<p>${htmlLink(postUrl(merit), scrapedPostTitle || post.title)}</p>` +
+    `<p>${htmlLink(postUrl(merit), scrapedPostTitle || post?.title || '')}</p>` +
     sponsorFooter(telegramId)
   );
 }
 
-export function buildSigBanNotificationMessage(modLog: ModLog, telegramId: string): string {
+export function buildSigBanNotificationMessage(_modLog: ModLog, telegramId: string): string {
   const appealUrl = 'https://bitcointalk.org/index.php?topic=5588886.0';
   return (
     `<b>🚫 Sigban detected</b><br><br>` +
@@ -175,7 +173,7 @@ export function buildSigBanRemovedNotificationMessage(telegramId: string): strin
 }
 
 export function buildRemovedTopicNotificationMessage(
-  posts: Post[],
+  posts: Pick<Post, 'title'>[],
   modLog: ModLog,
   telegramId: string,
 ): string {
@@ -190,7 +188,7 @@ export function buildRemovedTopicNotificationMessage(
   );
 }
 
-export function buildAutoTrackTopicNotificationMessage(topic: Topic): string {
+export function buildAutoTrackTopicNotificationMessage(topic: TopicWithPost): string {
   const { title, topic_id, post_id } = topic.post;
   const url = `https://bitcointalk.org/index.php?topic=${topic_id}.msg${post_id}#msg${post_id}`;
 

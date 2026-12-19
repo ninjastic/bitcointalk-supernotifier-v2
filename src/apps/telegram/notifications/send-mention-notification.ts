@@ -1,95 +1,57 @@
-import type { PostMentionNotification } from '##/modules/notifications/infra/typeorm/entities/Notification';
-import type Post from '##/modules/posts/infra/typeorm/entities/Post';
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
-import type { RecipeMetadata } from '##/platform/queues/types/telegram';
 import type TelegramBot from '##/apps/telegram/bot';
+import type { RecipeMetadata } from '##/platform/queues/types';
 
-import { NotificationType } from '##/modules/notifications/infra/typeorm/entities/Notification';
-import { NotificationRepository } from '##/modules/notifications/infra/typeorm/repositories/notification-repository';
-import SetPostHistoryNotifiedService from '##/modules/posts/services/SetPostHistoryNotifiedService';
-import SetPostNotifiedService from '##/modules/posts/services/SetPostNotifiedService';
 import { buildMentionNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
-import sendRichTelegramMessage from '##/apps/telegram/services/send-rich-telegram-message';
-import logger from '##/platform/logging/logger';
-import { checkBotNotificationError } from '##/shared/services/utils';
-import { inject, injectable } from 'tsyringe';
+import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
+import { createNotification, NotificationType } from '##/domain/notifications/notifications';
+import { setPostHistoryNotified } from '##/domain/posts/history';
+import { setPostNotified } from '##/domain/posts/posts';
+import { cache } from '##/platform/cache/cache';
+import logger from '##/platform/logger';
 
 import { filterMentionContent } from './filter-mention-content';
 
 type MentionNotificationData = RecipeMetadata['sendMentionNotification'] & {
   bot: TelegramBot;
+  job?: DeliveryJob;
 };
 
-@injectable()
-export default class SendMentionNotification {
-  constructor(
-    @inject('CacheRepository')
-    private readonly cacheRepository: ICacheProvider,
+export async function sendMentionNotification({
+  bot,
+  job,
+  post,
+  user,
+  history,
+  mentionType,
+}: MentionNotificationData): Promise<boolean> {
+  const postLength = (await cache.recover<number>(`${user.telegram_id}:postLength`)) ?? 150;
 
-    @inject(SetPostNotifiedService)
-    private readonly setPostNotified: SetPostNotifiedService,
-
-    @inject(SetPostHistoryNotifiedService)
-    private readonly setPostHistoryNotified: SetPostHistoryNotifiedService,
-
-    @inject(NotificationRepository)
-    private readonly notificationRepository: NotificationRepository,
-  ) {}
-
-  private async markPostAsNotified(
-    post: Post,
-    telegramId: string,
-    history: boolean,
-  ): Promise<void> {
-    if (history) {
-      await this.setPostHistoryNotified.execute(post.post_id, telegramId);
-    } else {
-      await this.setPostNotified.execute(post.post_id, telegramId);
-    }
-  }
-
-  public async execute({
-    bot,
+  const message = buildMentionNotificationMessage(
     post,
-    user,
-    history,
-    mentionType,
-  }: MentionNotificationData): Promise<boolean> {
-    let message: string = '';
+    filterMentionContent(post.content, user.username ?? '', mentionType),
+    postLength,
+    user.telegram_id,
+  );
 
-    try {
-      const postLength =
-        (await this.cacheRepository.recover<number>(`${user.telegram_id}:postLength`)) ?? 150;
+  const sentMessage = await sendRichTelegramMessage(bot, user.telegram_id, message, job);
 
-      message = buildMentionNotificationMessage(
-        post,
-        filterMentionContent(post.content, user.username, mentionType),
-        postLength,
-        user.telegram_id,
-      );
+  logger.info(
+    { telegram_id: user.telegram_id, post_id: post.post_id, history, message },
+    'Mention notification was sent',
+  );
 
-      await sendRichTelegramMessage(bot, user.telegram_id, message);
-
-      logger.info(
-        { telegram_id: user.telegram_id, post_id: post.post_id, history, message },
-        'Mention notification was sent',
-      );
-
-      await this.markPostAsNotified(post, user.telegram_id, history);
-      await this.notificationRepository.createNotification<PostMentionNotification>({
-        type: NotificationType.POST_MENTION,
-        telegram_id: user.telegram_id,
-        metadata: { post_id: post.post_id, history },
-      });
-
-      return true;
-    } catch (error) {
-      await checkBotNotificationError(error, user.telegram_id, {
-        post_id: post.post_id,
-        message,
-        history,
-      });
-      return false;
-    }
+  if (history) {
+    await setPostHistoryNotified(post.post_id, user.telegram_id);
+  } else {
+    await setPostNotified(post.post_id, user.telegram_id);
   }
+
+  await createNotification({
+    id: sentMessage.notificationId,
+    type: NotificationType.POST_MENTION,
+    telegram_id: user.telegram_id,
+    metadata: { post_id: post.post_id, history },
+  });
+
+  return true;
 }

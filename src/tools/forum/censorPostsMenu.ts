@@ -1,10 +1,9 @@
 import 'dotenv/config';
-import 'reflect-metadata';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 
-import esClient from '##/platform/elasticsearch/client';
-import logger from '##/platform/logging/logger';
+import { getElasticClient } from '##/platform/elastic/client';
+import logger from '##/platform/logger';
 
 interface PromptResponse {
   newContent: string;
@@ -25,7 +24,7 @@ export async function censorPostsMenu(): Promise<void> {
             return false;
           }
 
-          const search = await esClient.search({
+          const search = await getElasticClient().search({
             index: 'posts',
             query: {
               match: {
@@ -69,7 +68,7 @@ export async function censorPostsMenu(): Promise<void> {
     .catch(() => process.exit())) as { choice: boolean };
 
   if (confirm.choice) {
-    await esClient.update({
+    await getElasticClient().update({
       index: post._index,
       id: post._id,
       doc: {

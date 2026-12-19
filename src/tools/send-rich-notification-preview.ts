@@ -1,12 +1,7 @@
 import 'dotenv/config';
 
-import type Merit from '##/modules/merits/infra/typeorm/entities/Merit';
-import type ModLog from '##/modules/modlog/infra/typeorm/entities/ModLog';
-import type Post from '##/modules/posts/infra/typeorm/entities/Post';
-import type Topic from '##/modules/posts/infra/typeorm/entities/Topic';
-import type TrackedBoard from '##/modules/posts/infra/typeorm/entities/TrackedBoard';
+import type { Merit, ModLog, Post, TopicWithPost, TrackedBoard } from '##/platform/db/types';
 
-import { ADMIN_TELEGRAM_ID } from '##/config/admin';
 import {
   buildAutoTrackTopicNotificationMessage,
   buildMentionNotificationMessage,
@@ -18,7 +13,8 @@ import {
   buildTrackedTopicNotificationMessage,
   buildTrackedUserNotificationMessage,
 } from '##/apps/telegram/messages/notificationMessages';
-import toLegacyTelegramHtml from '##/apps/telegram/services/legacy-telegram-html';
+import { toLegacyTelegramHtml } from '##/apps/telegram/send';
+import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
 import { Api } from 'grammy';
 
 type SendRichMessageOptions = NonNullable<Parameters<Api['sendRichMessage']>[2]>;
@@ -69,7 +65,7 @@ const previewTopic = {
   topic_id: previewPost.topic_id,
   post_id: previewPost.post_id,
   post: previewPost,
-} as unknown as Topic;
+} as unknown as TopicWithPost;
 
 const messages: PreviewMessage[] = [
   {

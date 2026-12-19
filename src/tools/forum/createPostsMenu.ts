@@ -1,16 +1,12 @@
 import 'dotenv/config';
-import 'reflect-metadata';
+import type { NewPost } from '##/platform/db/types';
+
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import { container } from 'tsyringe';
 
-import '##/platform/container';
-
-import { getManager } from 'typeorm';
-
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
-import CreatePostService from '##/modules/posts/services/CreatePostService';
-import logger from '##/platform/logging/logger';
+import { connectDatabase, db } from '##/platform/db/client';
+import { posts } from '##/platform/db/schema';
+import logger from '##/platform/logger';
 
 export async function createPostMenu(): Promise<void> {
   return inquirer
@@ -66,20 +62,22 @@ export async function createPostMenu(): Promise<void> {
     ])
     .then(async (response) => {
       const randomId = Math.floor(Math.random() * Math.floor(10000));
-      const createPost = container.resolve(CreatePostService);
 
-      const post = {
-        ...response,
-        post_id: response.post_id || Number(`99990${randomId}`),
+      const createdPost: NewPost = {
+        title: response.title,
+        content: response.content,
+        author: response.author,
+        author_uid: Number(response.author_uid),
+        board_id: Number(response.board_id),
+        post_id: response.post_id ? Number(response.post_id) : Number(`99990${randomId}`),
+        topic_id: Number(response.topic_id),
         date: new Date(),
         notified: false,
         notified_to: [],
         checked: false,
         boards: [],
         archive: false,
-      } as Post;
-
-      const createdPost = createPost.execute(post);
+      };
 
       Object.entries(createdPost).forEach(([key, value]) => {
         console.info(chalk.green(`${key}: `), value);
@@ -95,16 +93,18 @@ export async function createPostMenu(): Promise<void> {
         .catch(() => process.exit())) as { choice: boolean };
 
       if (confirm.choice) {
-        const manager = getManager();
+        await connectDatabase();
 
-        await manager
-          .createQueryBuilder()
-          .insert()
-          .into(Post)
+        await db
+          .insert(posts)
           .values([createdPost])
-          .onConflict('("post_id") DO NOTHING')
-          .execute()
-          .then((r) => console.info(`Inserted with id ${r.identifiers[0].id}`));
+          .onConflictDoNothing({ target: posts.post_id })
+          .returning({ id: posts.id })
+          .then((r) => {
+            if (r.length) {
+              console.info(`Inserted with id ${r[0].id}`);
+            }
+          });
       } else {
         console.info('Canceled!');
       }

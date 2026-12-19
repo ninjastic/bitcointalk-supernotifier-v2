@@ -1,3 +1,4 @@
+import { afterAll, afterEach, describe, expect, jest, test } from 'bun:test';
 import type { NextFunction, Request, Response } from 'express';
 
 import bodyParser from 'body-parser';
@@ -85,9 +86,9 @@ describe('createConcurrencyLimiter', () => {
   interface MockRes extends EventEmitter {
     headersSent: boolean;
     writableEnded: boolean;
-    set: jest.Mock;
-    status: jest.Mock;
-    json: jest.Mock;
+    set: ReturnType<typeof jest.fn>;
+    status: ReturnType<typeof jest.fn>;
+    json: ReturnType<typeof jest.fn>;
   }
 
   function makeRes(): MockRes {
@@ -106,7 +107,7 @@ describe('createConcurrencyLimiter', () => {
     next: NextFunction = jest.fn(),
   ) => {
     limiter({ path: '/posts' } as Request, res as unknown as Response, next);
-    return next as jest.Mock;
+    return next as ReturnType<typeof jest.fn>;
   };
 
   afterEach(() => {

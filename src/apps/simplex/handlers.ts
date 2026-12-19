@@ -1,6 +1,6 @@
 import type { CEvt, T } from '@simplex-chat/types';
 
-import logger from '##/platform/logging/logger';
+import logger from '##/platform/logger';
 
 import type { SimpleX } from './main';
 

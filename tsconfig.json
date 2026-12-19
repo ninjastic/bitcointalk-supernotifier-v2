@@ -1,12 +1,7 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "lib": [
-      "ESNext"
-    ],
-    "emitDecoratorMetadata": true,
-    "experimentalDecorators": true,
-    "rootDir": "./src",
+    "lib": ["ESNext"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "paths": {
@@ -14,9 +9,10 @@
       "##/*": ["./src/*"]
     },
     "resolveJsonModule": true,
-    "types": ["node", "jest"],
+    "types": ["bun", "node"],
+    "strict": false,
+    "noEmit": true,
     "strictPropertyInitialization": false,
-    "outDir": "./dist",
     "sourceMap": true,
     "esModuleInterop": true,
     "skipLibCheck": true

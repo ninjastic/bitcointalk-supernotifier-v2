@@ -1,10 +1,9 @@
 import 'dotenv/config';
-import 'reflect-metadata';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 
-import esClient from '##/platform/elasticsearch/client';
-import logger from '##/platform/logging/logger';
+import { getElasticClient } from '##/platform/elastic/client';
+import logger from '##/platform/logger';
 
 interface PromptResponse {
   newContent: string;
@@ -20,7 +19,7 @@ export async function censorAddressesMenu(): Promise<void> {
         name: 'post_id',
         message: 'Address to remove',
         validate: async (value) => {
-          const search = await esClient.search({
+          const search = await getElasticClient().search({
             index: 'posts_addresses',
             query: {
               match: {
@@ -67,7 +66,7 @@ export async function censorAddressesMenu(): Promise<void> {
 
   if (confirm.choice) {
     for await (const match of matches) {
-      await esClient.delete({
+      await getElasticClient().delete({
         index: 'posts_addresses',
         id: `${match.address}_${match.post_id}`,
       });

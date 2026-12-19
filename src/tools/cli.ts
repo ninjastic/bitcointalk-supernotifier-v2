@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import 'reflect-metadata';
 import inquirer from 'inquirer';
 
 import { censorAddressesMenu } from './forum/censorAddressesMenu';
@@ -8,8 +7,6 @@ import { createPostMenu } from './forum/createPostsMenu';
 import { scrapeMeritDump } from './forum/scrapeMeritDump';
 import { scrapePostMenu } from './forum/scrapePostMenu';
 import { syncBoards } from './forum/syncBoards';
-
-import '##/platform/container';
 
 type MainMenuOptions = 'Posts' | 'Boards' | 'Merits' | 'Addresses';
 type PostsMenuOptions = 'Scrape' | 'Create' | 'Censor';

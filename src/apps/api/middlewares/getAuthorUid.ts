@@ -1,20 +1,48 @@
 import type { NextFunction, Request, Response } from 'express';
+import type { PostFromES } from '##/platform/elastic/posts-search';
 
-import { container } from 'tsyringe';
+import { cache } from '##/platform/cache/cache';
+import { getElasticClient } from '##/platform/elastic/client';
 
-import GetAuthorUIDFromUsernameService from '../services/GetAuthorUIDFromUsernameService';
+async function getAuthorUidFromUsername(username: string): Promise<{ author_uid: number } | null> {
+  const cachedData = await cache.recover<{ author_uid: number }>(`authorUID:${username}`);
+  if (cachedData) {
+    return cachedData;
+  }
+
+  const author = await getElasticClient().search<PostFromES>({
+    index: 'posts',
+    _source: ['author', 'author_uid'],
+    size: 1,
+    query: {
+      term: {
+        author: {
+          value: username,
+          case_insensitive: true,
+        },
+      },
+    },
+  });
+
+  if (!author.hits.hits.length) {
+    return null;
+  }
+
+  const data = {
+    author_uid: author.hits.hits[0]?._source.author_uid,
+  };
+
+  await cache.save(`authorUID:${username}`, data);
+  return data;
+}
 
 async function getAuthorUid(
   request: Request,
   response: Response,
   next: NextFunction,
 ): Promise<Response | void> {
-  const getAuthorUIDFromUsername = container.resolve(GetAuthorUIDFromUsernameService);
-
   if (request.params.username) {
-    const data = await getAuthorUIDFromUsername.execute({
-      username: request.params.username,
-    });
+    const data = await getAuthorUidFromUsername(request.params.username);
 
     if (!data) {
       return response.json({

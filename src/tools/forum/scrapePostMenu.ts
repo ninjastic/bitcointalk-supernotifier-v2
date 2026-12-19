@@ -1,18 +1,14 @@
 import 'dotenv/config';
-import 'reflect-metadata';
-import { PostScraper } from '##/modules/posts/services/scraper/post-scraper';
 import chalk from 'chalk';
+import { sql } from 'drizzle-orm';
 import inquirer from 'inquirer';
 
-import '##/platform/container';
-
-import { createConnection, getManager } from 'typeorm';
-
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
+import { scrapePost } from '##/domain/posts/scraper/post-scraper';
+import { connectDatabase, db } from '##/platform/db/client';
+import { posts } from '##/platform/db/schema';
 
 export async function scrapePostMenu(): Promise<void> {
-  await createConnection();
-  const postScraper = new PostScraper();
+  await connectDatabase();
   await inquirer
     .prompt([
       {
@@ -27,14 +23,17 @@ export async function scrapePostMenu(): Promise<void> {
       },
     ])
     .then(async ({ data: [post_id] }) => {
-      const { post } = await postScraper.scrapePost(post_id);
+      const { post } = await scrapePost(Number(post_id));
 
       if (!post) {
         console.info('Post not found!');
         process.exit();
       }
 
-      Object.entries(post).forEach(([key, value]) => {
+      const postFields = { ...post };
+      delete postFields.edited;
+
+      Object.entries(postFields).forEach(([key, value]) => {
         console.info(chalk.green(`${key}: `), value);
       });
 
@@ -48,20 +47,21 @@ export async function scrapePostMenu(): Promise<void> {
         .catch(() => process.exit())) as { choice: boolean };
 
       if (confirm.choice) {
-        const manager = getManager();
-
-        await manager
-          .createQueryBuilder()
-          .insert()
-          .into(Post)
-          .values([post])
-          .onConflict(
-            '("post_id") DO UPDATE SET title=EXCLUDED.title, content=EXCLUDED.content, updated_at=EXCLUDED.updated_at',
-          )
-          .execute()
+        await db
+          .insert(posts)
+          .values([postFields])
+          .onConflictDoUpdate({
+            target: posts.post_id,
+            set: {
+              title: sql`excluded.title`,
+              content: sql`excluded.content`,
+              updated_at: new Date(),
+            },
+          })
+          .returning({ id: posts.id })
           .then((r) =>
-            r.identifiers.length
-              ? console.info(`Inserted with id ${r.identifiers[0].id}`)
+            r.length
+              ? console.info(`Inserted with id ${r[0].id}`)
               : console.log('Could not insert post'),
           );
       } else {

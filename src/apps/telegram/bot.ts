@@ -10,14 +10,15 @@ import hardresetCommand, {
 } from '##/apps/telegram/commands/hardresetCommand';
 import { Bot, session } from 'grammy';
 import IORedis from 'ioredis';
-import { container } from 'tsyringe';
 
 import type ISession from './types/ISession';
 import type IMenuContext from './types/IMenuContext';
 
-import cache from '##/config/cache';
-import logger from '##/platform/logging/logger';
-import { checkBotNotificationError } from '##/shared/services/utils';
+import { findUserByTelegramId } from '##/domain/users/users';
+import { getRedisConfig } from '##/platform/cache/cache';
+import logger from '##/platform/logger';
+import { telegramBackoff } from '##/platform/queues/telegram';
+import { checkBotNotificationError } from './send';
 import alertCommand from './commands/alertCommand';
 import altCommand from './commands/altCommand';
 import apiCommand from './commands/apiCommand';
@@ -48,9 +49,21 @@ import addTrackedUserConversation, {
 import { setupConversation, uidHelpInlineMenu } from './conversations/setupConversation';
 import { setupQuestionMiddlewares } from './menus';
 import { mainMenu } from './menus/mainMenu';
-import FindUserByTelegramIdService from './services/FindUserByTelegramIdService';
 import { handleAlertConfirmation } from './callbacks/handle-alert-confirmation';
 import { handleTrackTopicRepliesMenu } from './callbacks/handle-track-topic-replies';
+
+let telegramBotInstance: TelegramBot | null = null;
+
+export function setTelegramBot(bot: TelegramBot): void {
+  telegramBotInstance = bot;
+}
+
+export function getTelegramBot(): TelegramBot {
+  if (!telegramBotInstance) {
+    throw new Error('TelegramBot not initialized');
+  }
+  return telegramBotInstance;
+}
 
 export function initialSession(): ISession {
   return {
@@ -92,12 +105,13 @@ class TelegramBot {
     this.errorHandler();
 
     this.runner = run(this.instance);
+    void this.publishCommandMenu().catch((error) => {
+      logger.warn({ error }, 'Could not publish Telegram command menu');
+    });
   }
 
   middlewares(): void {
-    const {
-      config: { redis },
-    } = cache;
+    const redis = getRedisConfig();
     this.instance.use(
       session({
         getSessionKey(ctx: Context): string | undefined {
@@ -139,8 +153,7 @@ class TelegramBot {
 
     this.instance.use(async (ctx, next) => {
       if (!ctx.session.username || !ctx.session.userId) {
-        const findUserByTelegramId = container.resolve(FindUserByTelegramIdService);
-        const user = await findUserByTelegramId.execute(String(ctx.chat.id));
+        const user = await findUserByTelegramId(String(ctx.chat.id));
         if (user) {
           ctx.session.username = user.username;
           ctx.session.userId = user.user_id;
@@ -160,7 +173,7 @@ class TelegramBot {
     handleAlertConfirmation(this.instance);
   }
 
-  async commands(): Promise<void> {
+  commands(): void {
     this.instance.command('start', startCommand);
     this.instance.command('help', helpCommand);
     this.instance.command('menu', menuCommand);
@@ -177,21 +190,38 @@ class TelegramBot {
     this.instance.command('hardreset', hardresetCommand);
 
     this.instance.command('dev', devCommand);
+  }
 
-    await this.instance.api.setMyCommands([
+  private async publishCommandMenu(): Promise<void> {
+    const commands = [
       {
-        command: '/menu',
+        command: 'menu',
         description: 'Sends the menu in a message',
       },
       {
-        command: '/help',
+        command: 'help',
         description: 'Sends the help message',
       },
       {
-        command: '/newnotifications',
+        command: 'newnotifications',
         description: 'Toggles new notification formatting',
       },
-    ]);
+    ];
+
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.instance.api.setMyCommands(commands);
+        return;
+      } catch (error) {
+        const status = error?.error_code;
+        const permanent = status >= 400 && status < 500 && status !== 408 && status !== 429;
+        if (permanent || attempt >= 5) throw error;
+
+        const delayMs = telegramBackoff(attempt, 'telegram', error);
+        logger.warn({ error, attempt, delayMs }, 'Retrying Telegram command menu publication');
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs).unref());
+      }
+    }
   }
 
   menus(): void {
@@ -217,9 +247,7 @@ class TelegramBot {
   }
 
   conversations(): void {
-    const {
-      config: { redis },
-    } = cache;
+    const redis = getRedisConfig();
 
     this.instance.use(
       conversations({

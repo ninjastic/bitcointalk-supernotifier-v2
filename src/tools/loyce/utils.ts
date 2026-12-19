@@ -5,14 +5,14 @@ import { load } from 'cheerio';
 import { sub } from 'date-fns';
 import iconv from 'iconv-lite';
 
-import type CreatePostDTO from '##/modules/posts/dtos/CreatePostDTO';
+import type { NewPost } from '##/platform/db/types';
 
 function getLoyceArchiveUrl(id: number): string {
   const folder = String(id).slice(0, 4);
   return `https://loyce.club/archive/posts/${folder}/${id}.html`;
 }
 
-export async function scrapeLoyceArchivePost(postId: number): Promise<CreatePostDTO | null> {
+export async function scrapeLoyceArchivePost(postId: number): Promise<NewPost | null> {
   const url = getLoyceArchiveUrl(postId);
   const response = await axios.get(url, {
     responseType: 'arraybuffer',

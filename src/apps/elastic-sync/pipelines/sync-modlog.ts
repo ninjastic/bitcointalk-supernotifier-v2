@@ -1,29 +1,39 @@
+import { afterCursor } from './cursor';
 import type { Client } from '@elastic/elasticsearch';
-import type RedisProvider from '##/platform/cache/providers/implementations/RedisProvider';
-import type { Connection } from 'typeorm';
+import type { Database } from '##/platform/db/client';
 
-import ModLog from '##/modules/modlog/infra/typeorm/entities/ModLog';
-import baseLogger from '##/platform/logging/logger';
+import { asc, sql } from 'drizzle-orm';
+
+import { cache } from '##/platform/cache/cache';
+import { modlog } from '##/platform/db/schema';
+import baseLogger from '##/platform/logger';
 
 interface LastSyncState {
+  lastId?: string;
   lastUpdatedAt: string;
+}
+
+interface ModlogSyncRow {
+  id: string;
+  type: string;
+  post_id: number | null;
+  topic_id: number | null;
+  user_id: number;
+  title: string | null;
+  created_at: Date;
+  updated_at: string;
 }
 
 export class SyncModlogPipeline {
   private readonly logger = baseLogger.child({ pipeline: 'syncModlogPipeline' });
-
   private readonly INDEX_NAME = 'modlog';
-
   private readonly INDEX_TEMPLATE_NAME = 'modlog_template';
-
   private readonly SYNC_BATCH_SIZE = 10000;
-
   private readonly INDEX_BATCH_SIZE = 10;
 
   constructor(
-    private readonly connection: Connection,
+    private readonly db: Database,
     private readonly esClient: Client,
-    private readonly cacheRepository: RedisProvider,
   ) {}
 
   public async execute(): Promise<void> {
@@ -43,42 +53,14 @@ export class SyncModlogPipeline {
         index_patterns: [this.INDEX_NAME],
         mappings: {
           properties: {
-            id: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            type: {
-              type: 'keyword',
-            },
-            post_id: {
-              type: 'integer',
-            },
-            topic_id: {
-              type: 'integer',
-            },
-            user_id: {
-              type: 'integer',
-            },
-            title: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            created_at: {
-              type: 'date',
-            },
-            updated_at: {
-              type: 'date',
-            },
+            id: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            type: { type: 'keyword' },
+            post_id: { type: 'integer' },
+            topic_id: { type: 'integer' },
+            user_id: { type: 'integer' },
+            title: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            created_at: { type: 'date' },
+            updated_at: { type: 'date' },
           },
         },
       });
@@ -94,11 +76,8 @@ export class SyncModlogPipeline {
   private async createOrUpdateIndex(): Promise<void> {
     try {
       const indexExists = await this.esClient.indices.exists({ index: this.INDEX_NAME });
-
       if (!indexExists.valueOf()) {
-        await this.esClient.indices.create({
-          index: this.INDEX_NAME,
-        });
+        await this.esClient.indices.create({ index: this.INDEX_NAME });
         this.logger.debug(`Index '${this.INDEX_NAME}' created successfully.`);
       } else {
         this.logger.debug(`Index '${this.INDEX_NAME}' already exists.`);
@@ -109,23 +88,22 @@ export class SyncModlogPipeline {
     }
   }
 
-  private async batchProcessModlogs(modlogs: ModLog[]): Promise<void> {
-    const esBulkContent = modlogs.flatMap((modlog) => [
-      { index: { _index: this.INDEX_NAME, _id: modlog.id } },
+  private async batchProcessModlogs(rows: ModlogSyncRow[]): Promise<void> {
+    const esBulkContent = rows.flatMap((row) => [
+      { index: { _index: this.INDEX_NAME, _id: row.id } },
       {
-        id: modlog.id,
-        type: modlog.type,
-        post_id: modlog.post_id,
-        topic_id: modlog.topic_id,
-        user_id: modlog.user_id,
-        title: modlog.title,
-        created_at: new Date(modlog.created_at).toISOString(),
-        updated_at: new Date(modlog.updated_at).toISOString(),
+        id: row.id,
+        type: row.type,
+        post_id: row.post_id,
+        topic_id: row.topic_id,
+        user_id: row.user_id,
+        title: row.title,
+        created_at: new Date(row.created_at).toISOString(),
+        updated_at: new Date(row.updated_at).toISOString(),
       },
     ]);
 
     const batchSize = Math.ceil(esBulkContent.length / this.INDEX_BATCH_SIZE);
-
     const bulkPromises = [];
     for (let i = 0; i < esBulkContent.length; i += batchSize * 2) {
       bulkPromises.push(
@@ -142,12 +120,13 @@ export class SyncModlogPipeline {
         .flatMap((result) => result.items)
         .filter(
           (item) =>
-            item.index.error || item.create?.error || item.update?.error || item.delete?.error,
+            item.index?.error || item.create?.error || item.update?.error || item.delete?.error,
         )
         .map((item) => ({
-          id: item.index._id,
-          error: item.index.error || item.create?.error || item.update?.error || item.delete?.error,
-          status: item.index.status,
+          id: item.index?._id,
+          error:
+            item.index?.error || item.create?.error || item.update?.error || item.delete?.error,
+          status: item.index?.status,
         }));
 
       this.logger.error({ errored: erroredItems }, 'Index errored');
@@ -156,35 +135,39 @@ export class SyncModlogPipeline {
   }
 
   private async syncModlogs(): Promise<void> {
-    const modlogRepository = this.connection.getRepository(ModLog);
-
-    let { lastUpdatedAt } = (await this.cacheRepository.recover<LastSyncState>(
-      'modlog-sync-state',
-    )) ?? {
+    let { lastUpdatedAt, lastId } = (await cache.recover<LastSyncState>('modlog-sync-state')) ?? {
       lastUpdatedAt: new Date(0).toISOString(),
     };
 
     let stop = false;
 
     while (!stop) {
-      const modlogs = await modlogRepository
-        .createQueryBuilder('modlog')
-        .where('modlog.updated_at > :lastUpdatedAt', {
-          lastUpdatedAt,
+      const rows = await this.db
+        .select({
+          id: modlog.id,
+          type: modlog.type,
+          post_id: modlog.post_id,
+          topic_id: modlog.topic_id,
+          user_id: modlog.user_id,
+          title: modlog.title,
+          created_at: modlog.created_at,
+          updated_at: sql<string>`${modlog.updated_at}::text`,
         })
-        .orderBy('modlog.updated_at', 'ASC')
-        .limit(this.SYNC_BATCH_SIZE)
-        .getMany();
+        .from(modlog)
+        .where(afterCursor(modlog.updated_at, modlog.id, lastUpdatedAt, lastId))
+        .orderBy(asc(modlog.updated_at), asc(modlog.id))
+        .limit(this.SYNC_BATCH_SIZE);
 
-      if (modlogs.length) {
-        await this.batchProcessModlogs(modlogs);
-        lastUpdatedAt = modlogs.at(-1).updated_at.toISOString();
+      if (rows.length) {
+        await this.batchProcessModlogs(rows);
+        lastId = rows.at(-1)!.id;
+        lastUpdatedAt = rows.at(-1)!.updated_at;
 
-        await this.cacheRepository.save('modlog-sync-state', { lastUpdatedAt });
-        this.logger.debug(`Processed ${modlogs.length} modlogs. Last updated_at: ${lastUpdatedAt}`);
+        await cache.save('modlog-sync-state', { lastUpdatedAt, lastId });
+        this.logger.debug(`Processed ${rows.length} modlogs. Last updated_at: ${lastUpdatedAt}`);
       }
 
-      if (modlogs.length < this.SYNC_BATCH_SIZE) {
+      if (rows.length < this.SYNC_BATCH_SIZE) {
         this.logger.debug('Synchronization is up to date');
         stop = true;
       }

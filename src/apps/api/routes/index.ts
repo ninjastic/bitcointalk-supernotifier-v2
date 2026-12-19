@@ -1,16 +1,18 @@
-import { Router } from 'express';
+import { type ErrorRequestHandler, Router } from 'express';
 
-import addressesRouter from './addressesRouter';
-import alertsRouter from './alertsRouter';
-import boardsRouter from './boardsRouter';
-import bpipRouter from './bpipRouter';
-import meritsRouter from './meritsRouter';
-import metaRouter from './metaRouter';
-import notFoundRouter from './notFoundRouter';
-import notificationRouter from './notificationRouter';
-import postsRouter from './postsRouter';
-import usersRouter from './usersRouter';
+import logger from '##/platform/logger';
+
 import { notificationRateLimiter } from '../middlewares/rateLimiter';
+import addressesRouter from './addresses';
+import alertsRouter from './alerts';
+import boardsRouter from './boards';
+import bpipRouter from './bpip';
+import meritsRouter from './merits';
+import metaRouter from './meta';
+import notFoundRouter from './not-found';
+import notificationRouter from './notification';
+import postsRouter from './posts';
+import usersRouter from './users';
 
 const routes = Router();
 
@@ -25,5 +27,13 @@ routes.use('/meta', metaRouter);
 routes.use('/notification', notificationRateLimiter, notificationRouter);
 
 routes.use(notFoundRouter);
+
+const handleError: ErrorRequestHandler = (error, request, response, next) => {
+  if (response.headersSent) return next(error);
+  logger.error({ error, path: request.path }, 'API request failed');
+  response.status(500).json({ result: 'fail', message: 'Something went wrong', data: null });
+};
+
+routes.use(handleError);
 
 export default routes;

@@ -1,15 +1,14 @@
 import type { Conversation } from '@grammyjs/conversations';
+import type { BoardSummary } from '##/domain/posts/boards';
+import type { IgnoredBoardInput } from '##/domain/tracking/ignored-boards';
 
 import { Menu } from '@grammyjs/menu';
-import IgnoredBoard from '##/modules/posts/infra/typeorm/entities/IgnoredBoard';
-import { container } from 'tsyringe';
-import { getRepository } from 'typeorm';
 
-import type Board from '##/modules/posts/infra/typeorm/entities/Board';
+import { getBoardsList, getBoardWithChildren } from '##/domain/posts/boards';
+import { addIgnoredBoards, findIgnoredBoardsByTelegramId } from '##/domain/tracking/ignored-boards';
+
 import type IMenuContext from '../types/IMenuContext';
 
-import GetBoardChildrensFromIdService from '##/modules/posts/services/GetBoardChildrensFromIdService';
-import GetBoardsListService from '##/modules/posts/services/GetBoardsListService';
 import ignoredBoardsMenu from '../menus/ignoredBoardsMenu';
 import { IGNORED_BOARDS_MENU_HTML } from '../menus/ignoredBoardsMenu';
 import { mainMenu } from '../menus/mainMenu';
@@ -27,10 +26,7 @@ export const cancelAddIgnoredBoardPromptInlineMenu = new Menu('ibx').text({ text
 async function askForPrompt(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
-): Promise<Board[] | null> {
-  const getBoardsListService = new GetBoardsListService();
-  const getBoardChildrensFromIdService = container.resolve(GetBoardChildrensFromIdService);
-
+): Promise<BoardSummary[] | null> {
   const promptMessage = await ctx.reply('What is the ID or URL of the board you want to ignore?', {
     reply_markup: cancelAddIgnoredBoardPromptInlineMenu,
   });
@@ -67,7 +63,7 @@ async function askForPrompt(
     boardId = Number(text);
   }
 
-  const boards = await getBoardsListService.execute(true);
+  const boards = await getBoardsList(true);
   const inputBoard = boards.find((_board) => _board.board_id === boardId);
 
   if (!inputBoard) {
@@ -75,7 +71,7 @@ async function askForPrompt(
     await conversation.skip();
   }
 
-  const boardWithChilds = await getBoardChildrensFromIdService.execute(inputBoard.board_id);
+  const boardWithChilds = await getBoardWithChildren(inputBoard.board_id);
 
   let confirmMessage = `Do you want to add the board: <b>${inputBoard.name}</b>?`;
 
@@ -111,25 +107,19 @@ async function addIgnoredBoardConversation(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
 ): Promise<void> {
-  const ignoredBoardsRepository = getRepository(IgnoredBoard);
   const newBoards = await askForPrompt(conversation, ctx);
 
   if (!newBoards) {
     return;
   }
 
-  const userIgnoredBoards = await ignoredBoardsRepository.find({
-    where: { telegram_id: String(ctx.chat.id) },
-    relations: ['board'],
-  });
+  const userIgnoredBoards = await findIgnoredBoardsByTelegramId(String(ctx.chat.id));
 
-  const ignoredBoardsToAdd = newBoards
-    .map((board) =>
-      ignoredBoardsRepository.create({
-        board_id: board.board_id,
-        telegram_id: String(ctx.chat.id),
-      }),
-    )
+  const ignoredBoardsToAdd: IgnoredBoardInput[] = newBoards
+    .map((board) => ({
+      board_id: board.board_id,
+      telegram_id: String(ctx.chat.id),
+    }))
     .filter(
       (boardToAdd) =>
         !userIgnoredBoards.find(
@@ -138,7 +128,7 @@ async function addIgnoredBoardConversation(
     );
 
   const insertedIgnoredBoards = await conversation.external(async () =>
-    ignoredBoardsRepository.save(ignoredBoardsToAdd),
+    addIgnoredBoards(ignoredBoardsToAdd),
   );
 
   if (!insertedIgnoredBoards.length) {

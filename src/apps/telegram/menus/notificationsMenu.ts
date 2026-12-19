@@ -1,9 +1,9 @@
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
+
+import { updateUserNotification } from '##/domain/users/users';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import UpdateUserNotificationService from '../services/UpdateUserNotificationService';
 import { editHtml } from './menu-utils';
 
 export const NOTIFICATIONS_MENU_HTML =
@@ -22,10 +22,8 @@ type NotificationField =
   | 'newNotifications';
 
 async function toggleNotification(ctx: IMenuContext, field: NotificationField) {
-  const updateUserNotification = container.resolve(UpdateUserNotificationService);
-
   ctx.session[field] = !ctx.session[field];
-  await updateUserNotification.execute(String(ctx.chat.id), field, ctx.session[field]);
+  await updateUserNotification(String(ctx.chat.id), field, ctx.session[field]);
   ctx.menu.update();
 }
 

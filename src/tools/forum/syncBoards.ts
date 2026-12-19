@@ -1,15 +1,13 @@
 import 'dotenv/config';
 import { load } from 'cheerio';
+import { inArray } from 'drizzle-orm';
 import ora from 'ora';
-import { container } from 'tsyringe';
-import { createConnection, createQueryBuilder } from 'typeorm';
 
-import '##/platform/container';
-
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
-
-import { invalidateBoardsCache } from '##/modules/posts/services/boardsCache';
-import api from '##/shared/services/api';
+import { invalidateBoardsCache } from '##/domain/posts/boards';
+import { cache } from '##/platform/cache/cache';
+import { connectDatabase, db } from '##/platform/db/client';
+import { boards as boardsTable } from '##/platform/db/schema';
+import api from '##/platform/forum/http';
 
 const spinner = ora();
 
@@ -39,16 +37,12 @@ async function getExistentBoardsInDatabase(
 ) {
   spinner.text = 'Getting boards in database';
   const ids = boards.map((board) => board.id);
+  if (!ids.length) return [];
 
-  const results = await createQueryBuilder()
-    .select('board_id')
-    .from('boards', 'boards')
-    .where('board_id = any(:board_ids)', {
-      board_ids: ids,
-    })
-    .getRawMany();
-
-  return results;
+  return db
+    .select({ board_id: boardsTable.board_id })
+    .from(boardsTable)
+    .where(inArray(boardsTable.board_id, ids));
 }
 
 async function scrapeBoards(
@@ -78,39 +72,36 @@ async function scrapeBoards(
         const match = boardLink.match(boardIdRegEx);
 
         if (match) {
-          boardsArray.push({ board_id: match[1], name: boardName });
+          boardsArray.push({ board_id: Number(match[1]), name: boardName });
         }
       }
     });
 
-    const finalBoardsArray = [];
+    const finalBoardsArray: Array<{ board_id: number; name: string; parent_id?: number | null }> =
+      [];
 
     if (boardsArray.length >= 2) {
       const boardsReversed = boardsArray.toReversed();
-      const baordsWithRelation = boardsReversed.map((originalBoard, index) => ({
-        id: () => 'uuid_generate_v4()',
+      const boardsWithRelation = boardsReversed.map((originalBoard, index) => ({
         ...originalBoard,
-        parent_id: boardsReversed[index + 1] ? boardsReversed[index + 1].board_id : null,
+        parent_id: boardsReversed[index + 1] ? Number(boardsReversed[index + 1].board_id) : null,
       }));
-      finalBoardsArray.push(...baordsWithRelation);
+      finalBoardsArray.push(...boardsWithRelation);
     } else {
       finalBoardsArray.push(...boardsArray);
     }
 
     if (finalBoardsArray.length) {
-      await createQueryBuilder()
-        .insert()
-        .into('boards')
+      await db
+        .insert(boardsTable)
         .values(finalBoardsArray)
-        .onConflict('("board_id") DO NOTHING')
-        .execute();
+        .onConflictDoNothing({ target: boardsTable.board_id });
     }
   }
 }
 
 export async function syncBoards(): Promise<void> {
-  await createConnection();
-  const cacheRepository = container.resolve<ICacheProvider>('CacheRepository');
+  await connectDatabase();
 
   spinner.start();
   const boards = await requestBoardsUrl();
@@ -124,7 +115,7 @@ export async function syncBoards(): Promise<void> {
   if (missingBoards.length) {
     await scrapeBoards(missingBoards);
     invalidateBoardsCache();
-    await cacheRepository.invalidateByPrefix('boards:*');
+    await cache.invalidateByPrefix('boards:*');
     spinner.succeed('Synced!');
   } else {
     spinner.succeed('Boards are already synced');

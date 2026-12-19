@@ -1,13 +1,11 @@
-import 'reflect-metadata';
 import 'dotenv/config';
-import type RedisProvider from '##/platform/cache/providers/implementations/RedisProvider';
+import { hideBin } from 'yargs/helpers';
+import yargs from 'yargs/yargs';
 
-import logger from '##/platform/logging/logger';
-import esClient from '##/platform/elasticsearch/client';
-import { container } from 'tsyringe';
-import '##/platform/container';
-import { createConnection } from 'typeorm';
-import yargs from 'yargs';
+import { cache } from '##/platform/cache/cache';
+import { connectDatabase } from '##/platform/db/client';
+import { getElasticClient } from '##/platform/elastic/client';
+import logger from '##/platform/logger';
 
 import { SyncBoardsPipeline } from './pipelines/sync-boards';
 import { SyncMeritsPipeline } from './pipelines/sync-merits';
@@ -19,31 +17,7 @@ import { SyncPostsVersionsPipeline } from './pipelines/sync-posts-versions';
 import { SyncTopicsPipeline } from './pipelines/sync-topics';
 
 async function syncAll() {
-  const connection = await createConnection();
-  const cacheRepository = container.resolve<RedisProvider>('CacheRepository');
-
-  const syncPostsPipeline = new SyncPostsPipeline(connection, esClient, cacheRepository);
-  const syncPostsVersionsPipeline = new SyncPostsVersionsPipeline(
-    connection,
-    esClient,
-    cacheRepository,
-  );
-  const syncMeritsPipeline = new SyncMeritsPipeline(connection, esClient, cacheRepository);
-  const syncModlogPipeline = new SyncModlogPipeline(connection, esClient, cacheRepository);
-  const syncTopicsPipeline = new SyncTopicsPipeline(connection, esClient, cacheRepository);
-  const syncPostsHistoryPipeline = new SyncPostsHistoryPipeline(
-    connection,
-    esClient,
-    cacheRepository,
-  );
-  const syncPostsAddressesPipeline = new SyncPostsAddressesPipeline(
-    connection,
-    esClient,
-    cacheRepository,
-  );
-  const syncBoardsPipeline = new SyncBoardsPipeline(connection, esClient, cacheRepository);
-
-  const argv = yargs
+  const argv = yargs(hideBin(process.argv))
     .option('bootstrap', {
       type: 'boolean',
       default: false,
@@ -52,16 +26,31 @@ async function syncAll() {
       type: 'boolean',
       default: false,
     })
-    .implies('exitAfter', 'bootstrap')
     .option('lastPostId', {
       type: 'number',
-      default: 0,
       requiresArg: true,
     })
-    .implies('lastPostId', 'bootstrap')
+    .check(({ bootstrap, exitAfter, lastPostId }) => {
+      if (!bootstrap && (exitAfter || lastPostId !== undefined)) {
+        throw new Error('--exitAfter and --lastPostId require --bootstrap');
+      }
+      return true;
+    })
     .parseSync();
 
   const { bootstrap, lastPostId, exitAfter } = argv;
+
+  const esClient = getElasticClient();
+  const db = await connectDatabase();
+
+  const syncPostsPipeline = new SyncPostsPipeline(db, esClient);
+  const syncPostsVersionsPipeline = new SyncPostsVersionsPipeline(db, esClient);
+  const syncMeritsPipeline = new SyncMeritsPipeline(db, esClient);
+  const syncModlogPipeline = new SyncModlogPipeline(db, esClient);
+  const syncTopicsPipeline = new SyncTopicsPipeline(db, esClient);
+  const syncPostsHistoryPipeline = new SyncPostsHistoryPipeline(db, esClient);
+  const syncPostsAddressesPipeline = new SyncPostsAddressesPipeline(db, esClient);
+  const syncBoardsPipeline = new SyncBoardsPipeline(db, esClient);
 
   if (bootstrap) {
     logger.info('Starting bootstrap synchronization');
@@ -70,9 +59,9 @@ async function syncAll() {
     const syncPostsVersionsLastState = await syncPostsVersionsPipeline.execute(bootstrap);
     const syncMeritsLastState = await syncMeritsPipeline.execute(bootstrap);
 
-    await cacheRepository.save('syncState:posts', syncPostsLastState);
-    await cacheRepository.save('syncState:posts-versions', syncPostsVersionsLastState);
-    await cacheRepository.save('syncState:merits', syncMeritsLastState);
+    await cache.save('syncState:posts', syncPostsLastState);
+    await cache.save('syncState:posts-versions', syncPostsVersionsLastState);
+    await cache.save('syncState:merits', syncMeritsLastState);
 
     logger.info(
       { syncPostsLastState, syncPostsVersionsLastState, syncMeritsLastState },
@@ -80,7 +69,7 @@ async function syncAll() {
     );
 
     if (exitAfter) {
-      process.exit(1);
+      process.exit(0);
     }
   }
 
@@ -98,4 +87,4 @@ async function syncAll() {
   }
 }
 
-syncAll();
+void syncAll();

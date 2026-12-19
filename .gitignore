@@ -7,7 +7,6 @@ dist/
 tmp/
 temp/
 .env
-ormconfig.js
 *.log
 telegram_sessions.json
 docker/postgres/data/

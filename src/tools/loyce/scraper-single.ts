@@ -1,19 +1,17 @@
 /* eslint-disable regexp/no-misleading-capturing-group */
 /* eslint-disable regexp/no-super-linear-backtracking */
 import 'dotenv/config';
-import 'reflect-metadata';
+import type { NewPost } from '##/platform/db/types';
+
 import { load } from 'cheerio';
 import { sub } from 'date-fns';
 import del from 'del';
 import fs from 'fs-extra';
 import iconv from 'iconv-lite';
 import path from 'node:path';
-import { container } from 'tsyringe';
-import { createConnection, getManager } from 'typeorm';
 
-import '##/platform/container';
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
-import CreatePostService from '##/modules/posts/services/CreatePostService';
+import { connectDatabase, db } from '##/platform/db/client';
+import { posts } from '##/platform/db/schema';
 
 const filesBasePath = process.argv[2];
 const extractedBasePath = process.argv[3];
@@ -87,10 +85,7 @@ function scrapePostFromBuffer(buffer) {
   return post;
 }
 
-createConnection().then(async () => {
-  const manager = getManager();
-  const createPost = container.resolve(CreatePostService);
-
+connectDatabase().then(async () => {
   const folders = await readDir(path.resolve(filesBasePath));
   const foldersSorted = folders.toSorted((a, b) => Number(a) - Number(b));
 
@@ -100,27 +95,20 @@ createConnection().then(async () => {
     const files = await readDir(folderFullDir);
     const extractedFullPath = path.resolve(filesBasePath, folder);
 
-    let operations = [];
+    let operations: NewPost[] = [];
     let sinceLastBatch = 0;
 
     for await (const file of files) {
       const fileContent = await fs.readFile(path.resolve(filesBasePath, folder, file));
 
       const post = scrapePostFromBuffer(fileContent);
-      const postCreated = createPost.execute(post);
 
-      if (postCreated.post_id) {
-        operations.push(postCreated);
+      if (post && post.post_id) {
+        operations.push(post);
         sinceLastBatch += 1;
 
         if (sinceLastBatch >= 5000) {
-          await manager
-            .createQueryBuilder()
-            .insert()
-            .into(Post)
-            .values(operations)
-            .onConflict('("post_id") DO NOTHING')
-            .execute();
+          await db.insert(posts).values(operations).onConflictDoNothing({ target: posts.post_id });
 
           operations = [];
           sinceLastBatch = 0;
@@ -129,13 +117,7 @@ createConnection().then(async () => {
     }
 
     if (operations.length) {
-      await manager
-        .createQueryBuilder()
-        .insert()
-        .into(Post)
-        .values(operations)
-        .onConflict('("post_id") DO NOTHING')
-        .execute();
+      await db.insert(posts).values(operations).onConflictDoNothing({ target: posts.post_id });
     }
 
     fs.appendFile(path.resolve(filesBasePath, 'done.txt'), `${folder},`, (err) => {

@@ -1,8 +1,9 @@
 import 'dotenv/config';
+import { eq } from 'drizzle-orm';
 import fs from 'node:fs';
-import { createConnection } from 'typeorm';
 
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
+import { connectDatabase, db } from '##/platform/db/client';
+import { posts } from '##/platform/db/schema';
 
 const fileName = process.argv[2];
 
@@ -21,18 +22,17 @@ const rawData = fs.readFileSync(fileName, 'utf8');
 const data: PostData[] = JSON.parse(rawData);
 
 async function run() {
-  const connection = await createConnection();
+  await connectDatabase();
 
   for (const post of data) {
-    await connection
-      .createQueryBuilder()
-      .update(Post)
+    await db
+      .update(posts)
       .set({
         title: post.title,
         content: post.content,
+        updated_at: new Date(),
       })
-      .where('post_id = :postId', { postId: post.postId })
-      .execute();
+      .where(eq(posts.post_id, post.postId));
 
     console.log(`Updated post ${post.postId}`);
   }

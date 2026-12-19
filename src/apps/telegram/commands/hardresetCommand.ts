@@ -1,17 +1,17 @@
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
 import type { CommandContext } from 'grammy';
 
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
-import { getManager } from 'typeorm';
+import { sql } from 'drizzle-orm';
+
+import { cache } from '##/platform/cache/cache';
+import { db } from '##/platform/db/client';
+import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import logger from '##/platform/logging/logger';
-
 export const hardResetConfirmInlineMenu = new Menu('hr')
   .text('Yes, I want to delete everything', async (ctx) => {
-    const telegramId = ctx.chat!.id;
+    const telegramId = String(ctx.chat!.id);
 
     if (ctx.msg!.chat.type === 'group') {
       const user = await ctx.api.getChatMember(ctx.chat!.id, ctx.from!.id);
@@ -22,68 +22,56 @@ export const hardResetConfirmInlineMenu = new Menu('hr')
 
     logger.info({ telegramId }, 'Hard reset command executed');
 
-    const cacheRepository = container.resolve<ICacheProvider>('CacheRepository');
-    const manager = getManager();
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`DELETE FROM tracked_topics_users WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`DELETE FROM tracked_users WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`DELETE FROM tracked_phrases WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`DELETE FROM tracked_boards WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`
+        UPDATE tracked_topics
+        SET tracking = array_remove(tracking, ${telegramId}), updated_at = NOW()
+        WHERE ${telegramId} = ANY(tracking)
+      `);
+      await tx.execute(sql`
+        UPDATE ignored_users
+        SET ignoring = array_remove(ignoring, ${telegramId}), updated_at = NOW()
+        WHERE ${telegramId} = ANY(ignoring)
+      `);
+      await tx.execute(sql`
+        UPDATE ignored_topics
+        SET ignoring = array_remove(ignoring, ${telegramId}), updated_at = NOW()
+        WHERE ${telegramId} = ANY(ignoring)
+      `);
+      await tx.execute(sql`DELETE FROM ignored_boards WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`
+        UPDATE users SET
+          username = NULL,
+          user_id = NULL,
+          enable_mentions = FALSE,
+          enable_merits = FALSE,
+          enable_modlogs = TRUE,
+          enable_auto_track_topics = FALSE,
+          enable_only_direct_mentions = FALSE,
+          enable_ignore_nested_quotes = FALSE,
+          enable_new_notifications = FALSE,
+          updated_at = NOW()
+        WHERE telegram_id = ${telegramId}
+      `);
+    });
 
-    await manager.query(`DELETE FROM tracked_topics_users WHERE telegram_id = $1;`, [telegramId]);
+    await cache.invalidate(`meritCount:${telegramId}`);
 
-    await manager.query(`DELETE FROM tracked_users WHERE telegram_id = $1;`, [telegramId]);
+    await cache.invalidate('trackedPhrases');
+    await cache.invalidate(`trackedPhrases:${telegramId}`);
 
-    await manager.query(`DELETE FROM tracked_phrases WHERE telegram_id = $1;`, [telegramId]);
+    await cache.invalidate(`trackedTopics:${telegramId}`);
+    await cache.invalidate('trackedTopics');
 
-    await manager.query(`DELETE FROM tracked_boards WHERE telegram_id = $1;`, [telegramId]);
+    await cache.invalidate(`ignoredTopics:${telegramId}`);
+    await cache.invalidate('ignoredTopics');
 
-    await manager.query(
-      `UPDATE tracked_topics 
-   SET tracking = array_remove(tracking, $1)
-   WHERE $1 = ANY(tracking);`,
-      [telegramId],
-    );
-
-    await manager.query(
-      `UPDATE ignored_users 
-   SET ignoring = array_remove(ignoring, $1)
-   WHERE $1 = ANY(ignoring);`,
-      [telegramId],
-    );
-
-    await manager.query(
-      `UPDATE ignored_topics 
-   SET ignoring = array_remove(ignoring, $1)
-   WHERE $1 = ANY(ignoring);`,
-      [telegramId],
-    );
-
-    await manager.query(`DELETE FROM ignored_boards WHERE telegram_id = $1;`, [telegramId]);
-
-    await manager.query(
-      `UPDATE users SET
-        username = NULL,
-        user_id = NULL,
-        enable_mentions = FALSE,
-        enable_merits = FALSE,
-        enable_modlogs = TRUE,
-        enable_auto_track_topics = FALSE,
-        enable_only_direct_mentions = FALSE,
-        enable_ignore_nested_quotes = FALSE,
-        enable_new_notifications = FALSE
-      WHERE telegram_id = $1;`,
-      [telegramId],
-    );
-
-    await cacheRepository.invalidate(`meritCount:${telegramId}`);
-
-    await cacheRepository.invalidate('trackedPhrases');
-    await cacheRepository.invalidate(`trackedPhrases:${telegramId}`);
-
-    await cacheRepository.invalidate(`trackedTopics:${telegramId}`);
-    await cacheRepository.invalidate('trackedTopics');
-
-    await cacheRepository.invalidate(`ignoredTopics:${telegramId}`);
-    await cacheRepository.invalidate('ignoredTopics');
-
-    await cacheRepository.invalidate(`ignoredUsers:${telegramId}`);
-    await cacheRepository.invalidate('ignoredUsers');
+    await cache.invalidate(`ignoredUsers:${telegramId}`);
+    await cache.invalidate('ignoredUsers');
 
     await ctx.deleteMessage();
     await ctx.reply('Done, you can start over running the command /start');

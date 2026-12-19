@@ -1,13 +1,13 @@
 import type { Conversation } from '@grammyjs/conversations';
+import type { TrackedUserInput } from '##/domain/tracking/tracked-users';
 
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
 import { z } from 'zod';
 
-import type TrackedUser from '##/modules/posts/infra/typeorm/entities/TrackedUser';
+import { findTrackedUsersByTelegramId, saveTrackedUser } from '##/domain/tracking/tracked-users';
+
 import type IMenuContext from '../types/IMenuContext';
 
-import TrackedUsersRepository from '##/modules/posts/infra/typeorm/repositories/TrackedUsersRepository';
 import { mainMenu } from '../menus/mainMenu';
 import { mainMenuHtml, replyHtmlMenuFromConversation } from '../menus/menu-utils';
 import trackedUsersMenu from '../menus/trackedUsersMenu';
@@ -25,9 +25,7 @@ export const cancelAddTrackedUserPromptInlineMenu = new Menu('tux').text({ text:
 async function askForPrompt(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
-): Promise<TrackedUser | null> {
-  const trackedUsersRepository = container.resolve(TrackedUsersRepository);
-
+): Promise<TrackedUserInput | null> {
   const promptMessage = await ctx.reply('What is the username of the user you want to track?', {
     reply_markup: cancelAddTrackedUserPromptInlineMenu,
   });
@@ -52,10 +50,10 @@ async function askForPrompt(
       return null;
     }
 
-    const trackedUser = trackedUsersRepository.create({
+    const trackedUser: TrackedUserInput = {
       telegram_id: String(ctx.chat.id),
       username: text.toLowerCase(),
-    });
+    };
 
     const validation = z.object({
       telegram_id: z.string(),
@@ -95,14 +93,13 @@ async function addTrackedUserConversation(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
 ): Promise<void> {
-  const trackedUsersRepository = container.resolve(TrackedUsersRepository);
   const newTrackedUser = await askForPrompt(conversation, ctx);
 
   if (!newTrackedUser) {
     return;
   }
 
-  const userTrackedUsers = await trackedUsersRepository.findByTelegramId(String(ctx.chat.id));
+  const userTrackedUsers = await findTrackedUsersByTelegramId(String(ctx.chat.id));
   const trackedUserExists = userTrackedUsers.find(
     (userTrackedUser) => userTrackedUser.username === newTrackedUser.username,
   );
@@ -111,7 +108,7 @@ async function addTrackedUserConversation(
     await ctx.reply('You were already tracking this user.');
   }
 
-  await conversation.external(async () => trackedUsersRepository.save(newTrackedUser));
+  await conversation.external(async () => saveTrackedUser(newTrackedUser));
 
   await replyHtmlMenuFromConversation(conversation, ctx, TRACKED_USERS_MENU_HTML, trackedUsersMenu);
 }

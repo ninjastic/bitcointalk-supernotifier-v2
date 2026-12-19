@@ -46,13 +46,17 @@ function copyDirSync(src, dest) {
 }
 
 const NODE_GYP_BIN = path.join(
-  ROOT_DIR, 'node_modules', '.bin',
-  process.platform === 'win32' ? 'node-gyp.cmd' : 'node-gyp'
+  ROOT_DIR,
+  'node_modules',
+  '.bin',
+  process.platform === 'win32' ? 'node-gyp.cmd' : 'node-gyp',
 );
 
 const TSC_BIN = path.join(
-  ROOT_DIR, 'node_modules', '.bin',
-  process.platform === 'win32' ? 'tsc.cmd' : 'tsc'
+  ROOT_DIR,
+  'node_modules',
+  '.bin',
+  process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
 );
 
 function download(url, dest) {

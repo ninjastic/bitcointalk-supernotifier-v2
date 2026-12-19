@@ -1,32 +1,32 @@
 import { Menu } from '@grammyjs/menu';
 import { StatelessQuestion } from '@grammyjs/stateless-question';
 import { format } from 'date-fns';
-import { container } from 'tsyringe';
+
+import {
+  addTrackedTopic,
+  createTrackedTopicUser,
+  deleteTrackedTopicUser,
+  findPostByTrackedTopic,
+  findTrackedTopicUsersCached,
+  getTrackedTopicsByTelegramIdCached,
+  removeTrackedTopic,
+} from '##/domain/tracking/tracked-topics';
+import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import AddTrackedTopicService from '##/modules/posts/services/AddTrackedTopicService';
-import RemoveTrackedTopicService from '##/modules/posts/services/RemoveTrackedTopicService';
-import logger from '##/platform/logging/logger';
-import CreateTrackedTopicUserService from '../services/CreateTrackedTopicUserService';
-import DeleteTrackedTopicUserService from '../services/DeleteTrackedTopicUserService';
-import FindPostByTrackedTopicService from '../services/FindPostByTrackedTopicService';
-import FindTrackedTopicsByTelegramIdService from '../services/FindTrackedTopicsByTelegramIdService';
-import FindTrackedTopicUsersService from '../services/FindTrackedTopicUsersService';
 import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
 
 export const TRACKED_TOPICS_MENU_HTML =
   '<b>Tracked Topics</b>\n\nAdd or remove topics so you get notified of new replies.\n\n<code>* Topic with whitelisted users</code>';
 
 async function getTopicInfo(topicId: number) {
-  const findPostByTrackedTopic = container.resolve(FindPostByTrackedTopicService);
-  return findPostByTrackedTopic.execute({ topic_id: topicId });
+  return findPostByTrackedTopic(topicId);
 }
 
 async function trackedTopicInfoHtml(ctx: IMenuContext) {
   const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
-  const findTrackedTopicUsers = container.resolve(FindTrackedTopicUsersService);
-  const users = await findTrackedTopicUsers.execute({
+  const users = await findTrackedTopicUsersCached({
     telegram_id: String(ctx.chat.id),
     topic_id: ctx.session.selectedTrackedTopicId,
   });
@@ -68,14 +68,12 @@ async function trackedTopicUserInfoHtml(ctx: IMenuContext) {
 
 const confirmRemoveTrackedTopicUser = new Menu<IMenuContext>('ttur')
   .text('Yes, do it!', async (ctx) => {
-    const findTrackedTopicUsers = container.resolve(FindTrackedTopicUsersService);
-    const deleteTrackedTopicUser = container.resolve(DeleteTrackedTopicUserService);
-    const trackedTopicUser = await findTrackedTopicUsers.execute({
+    const trackedTopicUser = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
       topic_id: ctx.session.selectedTrackedTopicId,
       username: ctx.session.selectedTrackedTopicUser,
     });
-    await deleteTrackedTopicUser.execute(trackedTopicUser[0]);
+    await deleteTrackedTopicUser(trackedTopicUser[0]);
     ctx.session.selectedTrackedTopicUser = null;
     await editHtmlMenu(ctx, await trackedTopicAuthorsHtml(ctx), trackedTopicAuthorsMenu);
   })
@@ -99,8 +97,7 @@ const trackedTopicUsersInfoMenu = new Menu<IMenuContext>('ttui')
 
 const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
   .dynamic(async (ctx, range) => {
-    const findTrackedTopicUsers = container.resolve(FindTrackedTopicUsersService);
-    const users = await findTrackedTopicUsers.execute({
+    const users = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
       topic_id: ctx.session.selectedTrackedTopicId,
     });
@@ -146,8 +143,7 @@ const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
 
 const confirmRemoveTrackedTopicMenu = new Menu<IMenuContext>('ttr')
   .text('Yes, do it!', async (ctx) => {
-    const removeTrackedTopic = container.resolve(RemoveTrackedTopicService);
-    await removeTrackedTopic.execute(ctx.session.selectedTrackedTopicId, String(ctx.chat.id));
+    await removeTrackedTopic(ctx.session.selectedTrackedTopicId, String(ctx.chat.id));
     ctx.session.selectedTrackedTopicId = null;
     await editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
   })
@@ -183,10 +179,8 @@ const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
 
 const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
   .dynamic(async (ctx, range) => {
-    const findTrackedTopicsByTelegramId = container.resolve(FindTrackedTopicsByTelegramIdService);
-    const findTrackedTopicUsers = container.resolve(FindTrackedTopicUsersService);
-    const trackedTopics = await findTrackedTopicsByTelegramId.execute(String(ctx.chat.id));
-    const trackedTopicUsers = await findTrackedTopicUsers.execute({
+    const trackedTopics = await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id));
+    const trackedTopicUsers = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
     });
     const search = ctx.session.trackedTopicsSearch?.trim().toLowerCase() ?? '';
@@ -244,8 +238,7 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     if (hasPagination) range.row();
   })
   .dynamic(async (ctx, range) => {
-    const findTrackedTopicsByTelegramId = container.resolve(FindTrackedTopicsByTelegramIdService);
-    const trackedTopics = await findTrackedTopicsByTelegramId.execute(String(ctx.chat.id));
+    const trackedTopics = await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id));
 
     if (!trackedTopics.length) return;
 
@@ -288,10 +281,8 @@ const addTrackedTopicUserQuestion = new StatelessQuestion('addUser', async (ctx:
     return;
   }
 
-  const createTrackedTopicUser = container.resolve(CreateTrackedTopicUserService);
-
   try {
-    await createTrackedTopicUser.execute({
+    await createTrackedTopicUser({
       username: text,
       telegram_id: String(ctx.msg!.chat.id),
       topic_id: ctx.session.addTrackedTopicUserTopicId,
@@ -331,15 +322,13 @@ const addTrackedTopicLinkQuestion = new StatelessQuestion('addTopic', async (ctx
     return;
   }
 
-  const addTrackedTopic = container.resolve(AddTrackedTopicService);
-
   try {
     await ctx.api.editMessageText(
       statusMessage.chat.id,
       statusMessage.message_id,
       'We have added your request to the queue.\n\nThis will take a few seconds...',
     );
-    await addTrackedTopic.execute(Number(topicId[1]), String(ctx.msg!.chat.id));
+    await addTrackedTopic(Number(topicId[1]), String(ctx.msg!.chat.id));
     await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
     await replyHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
   } catch (error) {

@@ -1,2 +1,2 @@
 echo "Migrating PRODUCTION database..."
-yarn cross-env NODE_ENV=production typeorm migration:run
+NODE_ENV=production bun src/platform/db/migrate.ts

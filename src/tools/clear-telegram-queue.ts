@@ -1,8 +1,10 @@
 import 'dotenv/config';
 
-import telegramQueue from '##/platform/queues/telegramQueue';
+import { getTelegramQueue } from '##/platform/queues/telegram';
 
 async function clearQueue() {
+  const telegramQueue = getTelegramQueue();
+
   await telegramQueue.drain(true);
 
   await telegramQueue.clean(0, 0, 'completed');

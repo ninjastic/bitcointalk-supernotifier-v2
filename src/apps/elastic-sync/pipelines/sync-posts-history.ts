@@ -1,30 +1,44 @@
+import { afterCursor } from './cursor';
 import type { Client } from '@elastic/elasticsearch';
-import type RedisProvider from '##/platform/cache/providers/implementations/RedisProvider';
-import type { Connection } from 'typeorm';
+import type { Database } from '##/platform/db/client';
 
-import PostHistory from '##/modules/posts/infra/typeorm/entities/PostHistory';
-import baseLogger from '##/platform/logging/logger';
-import { MoreThan } from 'typeorm';
+import { asc, eq, sql } from 'drizzle-orm';
+
+import { cache } from '##/platform/cache/cache';
+import { posts, postsHistory } from '##/platform/db/schema';
+import baseLogger from '##/platform/logger';
 
 interface LastSyncState {
+  lastId?: string;
   lastUpdatedAt: string;
+}
+
+interface HistorySyncRow {
+  id: string;
+  post_id: number;
+  topic_id: number;
+  author: string;
+  author_uid: number;
+  title: string;
+  content: string;
+  board_id: number | null;
+  date: Date;
+  version: number;
+  deleted: boolean;
+  created_at: Date;
+  updated_at: string;
 }
 
 export class SyncPostsHistoryPipeline {
   private readonly logger = baseLogger.child({ pipeline: 'syncPostsHistoryPipeline' });
-
   private readonly INDEX_NAME = 'posts_history';
-
   private readonly INDEX_TEMPLATE_NAME = 'posts_history_template';
-
   private readonly SYNC_BATCH_SIZE = 30000;
-
   private readonly INDEX_BATCH_SIZE = 10;
 
   constructor(
-    private readonly connection: Connection,
+    private readonly db: Database,
     private readonly esClient: Client,
-    private readonly cacheRepository: RedisProvider,
   ) {}
 
   public async execute(): Promise<void> {
@@ -44,75 +58,19 @@ export class SyncPostsHistoryPipeline {
         index_patterns: [this.INDEX_NAME],
         mappings: {
           properties: {
-            id: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            post_id: {
-              type: 'integer',
-            },
-            topic_id: {
-              type: 'integer',
-            },
-            author: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            author_uid: {
-              type: 'integer',
-            },
-            title: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            content: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            board_id: {
-              type: 'integer',
-            },
-            date: {
-              type: 'date',
-            },
-            version: {
-              type: 'text',
-              fields: {
-                keyword: {
-                  type: 'keyword',
-                  ignore_above: 256,
-                },
-              },
-            },
-            deleted: {
-              type: 'boolean',
-            },
-            created_at: {
-              type: 'date',
-            },
-            updated_at: {
-              type: 'date',
-            },
+            id: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            post_id: { type: 'integer' },
+            topic_id: { type: 'integer' },
+            author: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            author_uid: { type: 'integer' },
+            title: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            content: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            board_id: { type: 'integer' },
+            date: { type: 'date' },
+            version: { type: 'text', fields: { keyword: { type: 'keyword', ignore_above: 256 } } },
+            deleted: { type: 'boolean' },
+            created_at: { type: 'date' },
+            updated_at: { type: 'date' },
           },
         },
       });
@@ -128,11 +86,8 @@ export class SyncPostsHistoryPipeline {
   private async createOrUpdateIndex(): Promise<void> {
     try {
       const indexExists = await this.esClient.indices.exists({ index: this.INDEX_NAME });
-
       if (!indexExists.valueOf()) {
-        await this.esClient.indices.create({
-          index: this.INDEX_NAME,
-        });
+        await this.esClient.indices.create({ index: this.INDEX_NAME });
         this.logger.debug(`Index '${this.INDEX_NAME}' created successfully.`);
       } else {
         this.logger.debug(`Index '${this.INDEX_NAME}' already exists.`);
@@ -143,15 +98,15 @@ export class SyncPostsHistoryPipeline {
     }
   }
 
-  private async batchProcessHistory(histories: PostHistory[]): Promise<void> {
-    const esBulkContent = histories.flatMap((history) => [
+  private async batchProcessHistory(rows: HistorySyncRow[]): Promise<void> {
+    const esBulkContent = rows.flatMap((history) => [
       { index: { _index: this.INDEX_NAME, _id: history.id } },
       {
         id: history.id,
         post_id: history.post_id,
-        topic_id: history.post.topic_id,
-        author: history.post.author,
-        author_uid: history.post.author_uid,
+        topic_id: history.topic_id,
+        author: history.author,
+        author_uid: history.author_uid,
         title: history.title,
         content: history.content,
         board_id: history.board_id,
@@ -159,12 +114,11 @@ export class SyncPostsHistoryPipeline {
         version: history.version,
         deleted: history.deleted,
         created_at: history.created_at,
-        updated_at: history.updated_at,
+        updated_at: new Date(history.updated_at).toISOString(),
       },
     ]);
 
     const batchSize = Math.ceil(esBulkContent.length / this.INDEX_BATCH_SIZE);
-
     const bulkPromises = [];
     for (let i = 0; i < esBulkContent.length; i += batchSize * 2) {
       bulkPromises.push(
@@ -181,12 +135,13 @@ export class SyncPostsHistoryPipeline {
         .flatMap((result) => result.items)
         .filter(
           (item) =>
-            item.index.error || item.create?.error || item.update?.error || item.delete?.error,
+            item.index?.error || item.create?.error || item.update?.error || item.delete?.error,
         )
         .map((item) => ({
-          id: item.index._id,
-          error: item.index.error || item.create?.error || item.update?.error || item.delete?.error,
-          status: item.index.status,
+          id: item.index?._id,
+          error:
+            item.index?.error || item.create?.error || item.update?.error || item.delete?.error,
+          status: item.index?.status,
         }));
 
       this.logger.error({ errored: erroredItems }, 'Index errored');
@@ -195,9 +150,7 @@ export class SyncPostsHistoryPipeline {
   }
 
   private async syncHistory(): Promise<void> {
-    const historyRepository = this.connection.getRepository(PostHistory);
-
-    let { lastUpdatedAt } = (await this.cacheRepository.recover<LastSyncState>(
+    let { lastUpdatedAt, lastId } = (await cache.recover<LastSyncState>(
       'posts-history-sync-state',
     )) ?? {
       lastUpdatedAt: new Date(0).toISOString(),
@@ -206,26 +159,40 @@ export class SyncPostsHistoryPipeline {
     let stop = false;
 
     while (!stop) {
-      const histories = await historyRepository.find({
-        where: { updated_at: MoreThan(lastUpdatedAt) },
-        relations: ['post'],
-        order: {
-          updated_at: 'ASC',
-        },
-        take: this.SYNC_BATCH_SIZE,
-      });
+      const rows = await this.db
+        .select({
+          id: postsHistory.id,
+          post_id: postsHistory.post_id,
+          topic_id: posts.topic_id,
+          author: posts.author,
+          author_uid: posts.author_uid,
+          title: postsHistory.title,
+          content: postsHistory.content,
+          board_id: postsHistory.board_id,
+          date: postsHistory.date,
+          version: postsHistory.version,
+          deleted: postsHistory.deleted,
+          created_at: postsHistory.created_at,
+          updated_at: sql<string>`${postsHistory.updated_at}::text`,
+        })
+        .from(postsHistory)
+        .innerJoin(posts, eq(postsHistory.post_id, posts.post_id))
+        .where(afterCursor(postsHistory.updated_at, postsHistory.id, lastUpdatedAt, lastId))
+        .orderBy(asc(postsHistory.updated_at), asc(postsHistory.id))
+        .limit(this.SYNC_BATCH_SIZE);
 
-      if (histories.length) {
-        await this.batchProcessHistory(histories);
-        lastUpdatedAt = histories.at(-1).updated_at.toISOString();
+      if (rows.length) {
+        await this.batchProcessHistory(rows);
+        lastId = rows.at(-1)!.id;
+        lastUpdatedAt = rows.at(-1)!.updated_at;
 
-        await this.cacheRepository.save('posts-history-sync-state', { lastUpdatedAt });
+        await cache.save('posts-history-sync-state', { lastUpdatedAt, lastId });
         this.logger.debug(
-          `Processed ${histories.length} history records. Last updated_at: ${lastUpdatedAt}`,
+          `Processed ${rows.length} history records. Last updated_at: ${lastUpdatedAt}`,
         );
       }
 
-      if (histories.length < this.SYNC_BATCH_SIZE) {
+      if (rows.length < this.SYNC_BATCH_SIZE) {
         this.logger.debug('Synchronization is up to date');
         stop = true;
       }

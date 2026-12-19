@@ -1,75 +1,89 @@
+import { afterCursor } from './cursor';
 import type { Client } from '@elastic/elasticsearch';
-import type RedisProvider from '##/platform/cache/providers/implementations/RedisProvider';
-import type { Connection } from 'typeorm';
+import type { Database } from '##/platform/db/client';
 
-import PostVersion from '##/modules/posts/infra/typeorm/entities/PostVersion';
-import baseLogger from '##/platform/logging/logger';
-import { isValidPostgresInt } from '##/shared/services/utils';
 import { load } from 'cheerio';
+import { asc, sql } from 'drizzle-orm';
+
+import { cache } from '##/platform/cache/cache';
+import { postsVersions } from '##/platform/db/schema';
+import { isValidPostgresInt } from '##/platform/forum/utils';
+import baseLogger from '##/platform/logger';
 
 interface QuoteContent {
   author: string;
   content: string;
-  topic_id: number;
-  post_id: number;
+  topic_id: number | null;
+  post_id: number | null;
 }
 
 interface PostDocVersion {
   id: string;
   post_id: number;
-  new_title: string;
-  new_content: string;
-  new_content_without_quotes: string;
+  new_title: string | null;
+  new_content: string | null;
+  new_content_without_quotes: string | null;
   quotes: QuoteContent[];
   urls: string[];
   image_urls: string[];
-  edit_date: Date;
+  edit_date: Date | null;
   deleted: boolean;
   created_at: Date;
 }
 
 interface PostContent {
-  content: string;
-  content_without_quotes: string;
+  content: string | null;
+  content_without_quotes: string | null;
   quotes: QuoteContent[];
   urls: string[];
   image_urls: string[];
 }
 
+interface VersionSyncRow {
+  id: string;
+  post_id: number;
+  new_title: string | null;
+  new_content: string | null;
+  edit_date: Date | null;
+  deleted: boolean;
+  created_at: Date;
+  updated_at: string;
+}
+
 interface LastSyncState {
+  lastId?: string;
   lastUpdatedAt: string;
 }
 
 export class SyncPostsVersionsPipeline {
   private readonly logger = baseLogger.child({ pipeline: 'syncPostsVersionsPipeline' });
-
   private readonly POSTS_INDEX_NAME = 'posts_v3';
-
   private readonly SYNC_BATCH_SIZE = 30000;
-
   private readonly INDEX_BATCH_SIZE = 10;
 
   constructor(
-    private readonly connection: Connection,
+    private readonly db: Database,
     private readonly esClient: Client,
-    private readonly cacheRepository: RedisProvider,
   ) {}
 
-  public async execute(bootstrap?: boolean): Promise<{ lastUpdatedAt: string }> {
+  public async execute(bootstrap?: boolean): Promise<LastSyncState | undefined> {
     try {
-      return this.syncVersions(bootstrap);
+      return await this.syncVersions(bootstrap);
     } catch (error) {
       this.logger.error({ error }, 'Error during synchronization');
+      if (bootstrap) throw error;
+      return undefined;
     }
   }
 
   private extractPostContent(html: string | null): PostContent {
-    if (!html)
+    if (!html) {
       return { content: null, content_without_quotes: null, quotes: [], urls: [], image_urls: [] };
+    }
 
     const $ = load(html);
     const quotes: QuoteContent[] = [];
-    let contentWithoutQuotes = $('body').html();
+    let contentWithoutQuotes = $('body').html() ?? '';
 
     $('div.quoteheader').each((_, quoteHeaderElement) => {
       const quoteHeader = $(quoteHeaderElement);
@@ -83,25 +97,27 @@ export class SyncPostsVersionsPipeline {
 
       const author = authorMatch[1];
 
-      const quoteText = quoteDiv
-        .clone()
-        .children('br')
-        .each((_i, el) => {
-          $(el).replaceWith(' ');
-        })
-        .end()
-        .children('.quoteheader')
-        .each((_i, el) => {
-          if ($(el).children('a:not(.ul)').length > 0) {
-            $(el.next).remove();
-          }
-          $(el).remove();
-        })
-        .end()
-        .html()
-        .trim();
+      const quoteText =
+        quoteDiv
+          .clone()
+          .children('br')
+          .each((_i, el) => {
+            $(el).replaceWith(' ');
+          })
+          .end()
+          .children('.quoteheader')
+          .each((_i, el) => {
+            if ($(el).children('a:not(.ul)').length > 0) {
+              $(el.next).remove();
+            }
+            $(el).remove();
+          })
+          .end()
+          .html()
+          ?.trim() ?? '';
 
-      const fullQuoteHtml = quoteHeader.prop('outerHTML') + quoteDiv.prop('outerHTML');
+      const fullQuoteHtml =
+        (quoteHeader.prop('outerHTML') ?? '') + (quoteDiv.prop('outerHTML') ?? '');
 
       const postUrl = quoteHeader.find('a').attr('href');
       if (!postUrl) return;
@@ -109,19 +125,13 @@ export class SyncPostsVersionsPipeline {
       const url = new URL(postUrl);
       const topicParam = url.searchParams.get('topic');
       const hashPart = url.hash;
-
       if (!topicParam || !hashPart) return;
 
-      let topicId = Number(topicParam.split('.')[0]);
-      let postId = Number(hashPart.split('msg')[1]);
+      let topicId: number | null = Number(topicParam.split('.')[0]);
+      let postId: number | null = Number(hashPart.split('msg')[1]);
 
-      if (!isValidPostgresInt(postId)) {
-        postId = null;
-      }
-
-      if (!isValidPostgresInt(topicId)) {
-        topicId = null;
-      }
+      if (!isValidPostgresInt(postId)) postId = null;
+      if (!isValidPostgresInt(topicId)) topicId = null;
 
       quotes.push({
         content: quoteText.trim(),
@@ -134,50 +144,35 @@ export class SyncPostsVersionsPipeline {
     });
 
     const content = $('body').html();
-
     const urls = new Set<string>();
     const imageUrls = new Set<string>();
 
     $('img.userimg').each((_, imgElement) => {
       const img = $(imgElement);
       let src = img.attr('src');
-      if (src) {
-        if (src.startsWith('https://bitcointalk.org/Smileys/')) {
-          return;
+      if (!src) return;
+      if (src.startsWith('https://bitcointalk.org/Smileys/')) return;
+
+      if (src.startsWith('https://ip.bitcointalk.org/')) {
+        const urlObj = new URL(src);
+        const imageUrl = urlObj.searchParams.get('u');
+        if (imageUrl) src = imageUrl;
+
+        try {
+          src = imageUrl ? decodeURIComponent(imageUrl) : src;
+        } catch {
+          this.logger.warn({ src }, '[SyncPosts] Invalid decodeURIComponent image url');
         }
-
-        if (src.startsWith('https://ip.bitcointalk.org/')) {
-          const urlObj = new URL(src);
-          const imageUrl = urlObj.searchParams.get('u');
-
-          if (imageUrl) {
-            src = imageUrl;
-          }
-
-          try {
-            src = imageUrl ? decodeURIComponent(imageUrl) : src;
-          } catch (error) {
-            this.logger.warn({ src }, '[SyncPosts] Invalid decodeURIComponent image url');
-          }
-        }
-
-        if (src.length >= 256) {
-          return;
-        }
-
-        imageUrls.add(src);
       }
+
+      if (src.length >= 256) return;
+      imageUrls.add(src);
     });
 
     $('a.ul').each((_, aElement) => {
-      const a = $(aElement);
-      const href = a.attr('href');
-      if (href) {
-        if (href.length >= 256) {
-          return;
-        }
-        urls.add(href);
-      }
+      const href = $(aElement).attr('href');
+      if (!href || href.length >= 256) return;
+      urls.add(href);
     });
 
     return {
@@ -189,8 +184,8 @@ export class SyncPostsVersionsPipeline {
     };
   }
 
-  private async batchProcess(versions: PostVersion[]): Promise<void> {
-    const versiosToUpdateMap = new Map<number, PostDocVersion[]>();
+  private async batchProcess(versions: VersionSyncRow[]): Promise<void> {
+    const versionsToUpdateMap = new Map<number, PostDocVersion[]>();
 
     for (const version of versions) {
       const { content_without_quotes, content, quotes, urls, image_urls } = this.extractPostContent(
@@ -209,15 +204,15 @@ export class SyncPostsVersionsPipeline {
         image_urls,
         created_at: version.created_at,
       };
-      versiosToUpdateMap.set(version.post_id, [
-        ...(versiosToUpdateMap.get(version.post_id) ?? []),
+      versionsToUpdateMap.set(version.post_id, [
+        ...(versionsToUpdateMap.get(version.post_id) ?? []),
         newVersion,
       ]);
     }
 
-    const updateChunks = [];
+    const updateChunks: unknown[][] = [];
 
-    for (const [postId, newVersions] of versiosToUpdateMap.entries()) {
+    for (const [postId, newVersions] of versionsToUpdateMap.entries()) {
       const updateOperationInfo = {
         update: { _index: this.POSTS_INDEX_NAME, _id: postId.toString() },
       };
@@ -249,31 +244,20 @@ export class SyncPostsVersionsPipeline {
             }
           `,
           lang: 'painless',
-          params: {
-            newVersions,
-          },
+          params: { newVersions },
         },
       };
 
-      if (updateChunks.length === 0) {
+      if (updateChunks.length === 0 || updateChunks.at(-1)!.length === this.INDEX_BATCH_SIZE * 2) {
         updateChunks.push([updateOperationInfo, updateOperationContent]);
-        continue;
+      } else {
+        updateChunks.at(-1)!.push(updateOperationInfo, updateOperationContent);
       }
-
-      if (updateChunks.at(-1).length === this.INDEX_BATCH_SIZE * 2) {
-        updateChunks.push([updateOperationInfo, updateOperationContent]);
-        continue;
-      }
-
-      updateChunks.at(-1).push(updateOperationInfo, updateOperationContent);
     }
 
-    const updateBulkPromises = [];
-    for (const chunk of updateChunks) {
-      updateBulkPromises.push(this.esClient.bulk({ operations: chunk, refresh: false }));
-    }
-
-    const results = await Promise.all(updateBulkPromises);
+    const results = await Promise.all(
+      updateChunks.map((chunk) => this.esClient.bulk({ operations: chunk, refresh: false })),
+    );
 
     if (results.some((result) => result.errors)) {
       const erroredItems = results
@@ -294,15 +278,14 @@ export class SyncPostsVersionsPipeline {
     }
   }
 
-  private async syncVersions(bootstrap?: boolean): Promise<{ lastUpdatedAt: string }> {
-    const postsVersionsRepository = this.connection.getRepository(PostVersion);
-
+  private async syncVersions(bootstrap?: boolean): Promise<LastSyncState> {
+    let lastId: string | undefined;
     let lastUpdatedAt: string;
 
     if (bootstrap) {
       lastUpdatedAt = new Date(0).toISOString();
     } else {
-      ({ lastUpdatedAt } = (await this.cacheRepository.recover<LastSyncState>(
+      ({ lastUpdatedAt, lastId } = (await cache.recover<LastSyncState>(
         'syncState:posts-versions',
       )) ?? {
         lastUpdatedAt: new Date(0).toISOString(),
@@ -310,33 +293,41 @@ export class SyncPostsVersionsPipeline {
     }
 
     let stop = false;
-    let lastState = { lastUpdatedAt };
+    let lastState = { lastUpdatedAt, lastId };
 
     while (!stop) {
-      const postsVersions = await postsVersionsRepository
-        .createQueryBuilder('posts_versions')
-        .select(['posts_versions.*', 'posts_versions.updated_at::text'])
-        .where('posts_versions.updated_at > :lastUpdatedAt', { lastUpdatedAt })
-        .orderBy('posts_versions.updated_at', 'ASC')
-        .limit(this.SYNC_BATCH_SIZE)
-        .getRawMany();
+      const rows = await this.db
+        .select({
+          id: postsVersions.id,
+          post_id: postsVersions.post_id,
+          new_title: postsVersions.new_title,
+          new_content: postsVersions.new_content,
+          edit_date: postsVersions.edit_date,
+          deleted: postsVersions.deleted,
+          created_at: postsVersions.created_at,
+          updated_at: sql<string>`${postsVersions.updated_at}::text`,
+        })
+        .from(postsVersions)
+        .where(afterCursor(postsVersions.updated_at, postsVersions.id, lastUpdatedAt, lastId))
+        .orderBy(asc(postsVersions.updated_at), asc(postsVersions.id))
+        .limit(this.SYNC_BATCH_SIZE);
 
-      if (postsVersions.length) {
-        await this.batchProcess(postsVersions);
-        lastUpdatedAt = postsVersions.at(-1).updated_at;
+      if (rows.length) {
+        await this.batchProcess(rows);
+        lastId = rows.at(-1)!.id;
+        lastUpdatedAt = rows.at(-1)!.updated_at;
 
         if (!bootstrap) {
-          await this.cacheRepository.save('syncState:posts-versions', { lastUpdatedAt });
+          await cache.save('syncState:posts-versions', { lastUpdatedAt, lastId });
         }
 
         this.logger.debug(
-          `Processed ${postsVersions.length} versions records. Last updated_at: ${lastUpdatedAt}`,
+          `Processed ${rows.length} versions records. Last updated_at: ${lastUpdatedAt}`,
         );
       }
 
-      if (postsVersions.length < this.SYNC_BATCH_SIZE) {
-        lastState = { lastUpdatedAt };
-
+      if (rows.length < this.SYNC_BATCH_SIZE) {
+        lastState = { lastUpdatedAt, lastId };
         this.logger.debug('Synchronization is up to date');
         stop = true;
       }

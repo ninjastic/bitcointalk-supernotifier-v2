@@ -1,17 +1,20 @@
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
+
+import {
+  deleteTrackedBoard,
+  findOneTrackedBoard,
+  findTrackedBoardsByTelegramId,
+} from '##/domain/tracking/tracked-boards';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import TrackedBoardsRepository from '##/modules/posts/infra/typeorm/repositories/TrackedBoardsRepository';
 import { editHtml, editHtmlMenu } from './menu-utils';
 
 export const TRACKED_BOARDS_MENU_HTML =
   '<b>Tracked Boards</b>\n\nGet notified for new topics on your favorite boards.';
 
 async function getTrackedBoard(telegramId: string, boardId: number) {
-  const trackedBoardsRepository = container.resolve(TrackedBoardsRepository);
-  return trackedBoardsRepository.findOne({ telegram_id: telegramId, board_id: boardId });
+  return findOneTrackedBoard({ telegram_id: telegramId, board_id: boardId });
 }
 
 async function trackedBoardInfoHtml(ctx: IMenuContext) {
@@ -24,8 +27,7 @@ async function trackedBoardInfoHtml(ctx: IMenuContext) {
 
 const confirmRemoveTrackedBoardMenu = new Menu<IMenuContext>('tbr')
   .text('Yes, do it!', async (ctx) => {
-    const trackedBoardsRepository = container.resolve(TrackedBoardsRepository);
-    await trackedBoardsRepository.delete(String(ctx.chat.id), ctx.session.selectedTrackedBoardId);
+    await deleteTrackedBoard(String(ctx.chat.id), ctx.session.selectedTrackedBoardId);
     ctx.session.selectedTrackedBoardId = null;
     await editHtmlMenu(ctx, TRACKED_BOARDS_MENU_HTML, trackedBoardsMenu);
   })
@@ -53,8 +55,7 @@ const trackedBoardInfoMenu = new Menu<IMenuContext>('tbi')
 
 const trackedBoardsMenu = new Menu<IMenuContext>('tbm')
   .dynamic(async (ctx, range) => {
-    const trackedBoardsRepository = container.resolve(TrackedBoardsRepository);
-    const trackedBoards = await trackedBoardsRepository.findByTelegramId(String(ctx.chat.id));
+    const trackedBoards = await findTrackedBoardsByTelegramId(String(ctx.chat.id));
     const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(trackedBoards.length / 10));
     const pageBoards = trackedBoards.slice(page * 10, (page + 1) * 10);

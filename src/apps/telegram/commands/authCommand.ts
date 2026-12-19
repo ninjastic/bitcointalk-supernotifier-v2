@@ -1,8 +1,8 @@
 import type { HearsContext } from 'grammy';
 
-import type IMenuContext from '../types/IMenuContext';
+import { getRedisClient } from '##/platform/cache/cache';
 
-import redis from '##/platform/cache/redis';
+import type IMenuContext from '../types/IMenuContext';
 
 async function authCommand(ctx: HearsContext<IMenuContext>): Promise<void> {
   const randCode = Math.floor(100000 + Math.random() * 900000);
@@ -10,7 +10,7 @@ async function authCommand(ctx: HearsContext<IMenuContext>): Promise<void> {
   const redisKey = `authCode:${randCode}`;
   const redisValue = ctx.chat.id;
 
-  await redis.set(redisKey, redisValue, 'EX', 60 * 30);
+  await getRedisClient().set(redisKey, redisValue, 'EX', 60 * 30);
 
   await ctx.reply(
     `Your auth code is:\n\n<code>${randCode}</code>\n\nThis code expires in 30 minutes.`,

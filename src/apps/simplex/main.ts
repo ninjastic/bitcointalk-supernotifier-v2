@@ -1,11 +1,9 @@
-import 'reflect-metadata';
-import 'module-alias/register';
 import 'dotenv/config';
 import type { ChatEvent, T } from '@simplex-chat/types';
 
-import logger from '##/platform/logging/logger';
+import { connectDatabase } from '##/platform/db/client';
+import logger from '##/platform/logger';
 import { api, bot, util } from 'simplex-chat';
-import { createConnection } from 'typeorm';
 
 import Checker from './checker';
 import Db from './db';
@@ -41,6 +39,7 @@ export class SimpleX {
   }
 
   async start() {
+    await this.db.ready;
     const pendingEvents: ChatEvent[] = [];
     const pendingMessages: Array<{ chatItem: T.AChatItem; content: T.MsgContent }> = [];
 
@@ -156,10 +155,7 @@ export class SimpleX {
 
   async processUnsentNotifications(contactId: number) {
     const unsentNotifications = await this.db.getNotifications(
-      (qb) =>
-        qb
-          .where({ sent: false, contact_id: contactId })
-          .andWhereRaw("created_at >= datetime('now', '-48 hours')"),
+      { sent: false, contact_id: contactId, createdWithinHours: 48 },
       'asc',
     );
 
@@ -203,7 +199,12 @@ export class SimpleX {
   }
 }
 
-createConnection().then(() => {
-  const simplex = new SimpleX();
-  simplex.start();
-});
+connectDatabase()
+  .then(async () => {
+    const simplex = new SimpleX();
+    await simplex.start();
+  })
+  .catch((error) => {
+    logger.fatal({ error }, 'Failed to start SimpleX bot');
+    process.exit(1);
+  });

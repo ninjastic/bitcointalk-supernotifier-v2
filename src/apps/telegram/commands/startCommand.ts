@@ -1,10 +1,9 @@
 import type { CommandContext } from 'grammy';
 
-import { container } from 'tsyringe';
+import { createUser, findOneUser, updateUserByTelegramId } from '##/domain/users/users';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import UsersRepository from '##/modules/users/infra/typeorm/repositories/UsersRepository';
 import { mainMenu } from '../menus/mainMenu';
 import { mainMenuHtml, replyHtmlMenu } from '../menus/menu-utils';
 
@@ -22,14 +21,12 @@ async function startCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
     }
 
     ctx.session.isGroup = true;
-    const userRepository = container.resolve(UsersRepository);
-    let group = await userRepository.findOne({ telegram_id: String(ctx.chat.id), is_group: true });
+    let group = await findOneUser({ telegram_id: String(ctx.chat.id), is_group: true });
 
     if (group) {
-      group.blocked = false;
-      await userRepository.save(group);
+      await updateUserByTelegramId(group.telegram_id, { blocked: false });
     } else {
-      group = userRepository.create({
+      group = await createUser({
         enable_mentions: false,
         enable_ignore_nested_quotes: false,
         enable_new_notifications: false,
@@ -42,7 +39,6 @@ async function startCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
         language: 'en',
         is_group: true,
       });
-      await userRepository.save(group);
       await ctx.reply('Group initiated!');
     }
 

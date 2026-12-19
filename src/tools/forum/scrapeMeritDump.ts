@@ -1,21 +1,16 @@
-import 'reflect-metadata';
 import 'dotenv/config';
-import { PostScraper } from '##/modules/posts/services/scraper/post-scraper';
+import type { Merit, NewMerit } from '##/platform/db/types';
+
 import axios from 'axios';
 import { load } from 'cheerio';
 import { format, getUnixTime, isEqual } from 'date-fns';
 import lzma from 'lzma-native';
 import Queue from 'promise-queue';
-import { container } from 'tsyringe';
 
-import '##/platform/container';
-
-import { createConnection, createQueryBuilder, getManager } from 'typeorm';
-
-import type Merit from '##/modules/merits/infra/typeorm/entities/Merit';
-
-import MeritsRepository from '##/modules/merits/infra/typeorm/repositories/MeritsRepository';
-import api from '##/shared/services/api';
+import { scrapePost } from '##/domain/posts/scraper/post-scraper';
+import { connectDatabase, db, pool } from '##/platform/db/client';
+import { merits as meritsTable, posts as postsTable } from '##/platform/db/schema';
+import api from '##/platform/forum/http';
 
 type MeritPartialKeys = 'date' | 'amount' | 'topic_id' | 'post_id' | 'sender_uid' | 'receiver_uid';
 type MeritPartial = Pick<Merit, MeritPartialKeys>;
@@ -82,7 +77,12 @@ async function getListOfMerits(shouldScrapeLoyce: boolean): Promise<MeritPartial
 }
 
 async function getMeritsMissingInDb(merits: MeritPartial[]): Promise<MeritPartial[]> {
-  const missingIds = await getManager().query(
+  const { rows: missingIds } = await pool.query<{
+    date: Date;
+    amount: number;
+    post_id: number;
+    sender_uid: number;
+  }>(
     `SELECT
       t.date, t.amount, t.post_id, t.sender_uid
     FROM unnest($1::merit_key[]) as t(date, amount, post_id, sender_uid)
@@ -113,23 +113,20 @@ async function getMeritsMissingInDb(merits: MeritPartial[]): Promise<MeritPartia
 async function getPostsMissingInDb(
   merits: MeritPartial[],
 ): Promise<Array<{ post_id: number; topic_id: number }>> {
-  return getManager()
-    .query(
-      `SELECT DISTINCT t.id FROM unnest($1::integer[]) as t(id)
-      LEFT JOIN posts p ON p.post_id = t.id WHERE p.post_id IS NULL;`,
-      [merits.map((merit) => merit.post_id)],
-    )
-    .then((values) =>
-      values.map((value: { id: number }) => ({
-        post_id: value.id,
-        topic_id: merits.find((merit) => merit.post_id === value.id).topic_id,
-      })),
-    );
+  const { rows: values } = await pool.query<{ id: number }>(
+    `SELECT DISTINCT t.id FROM unnest($1::integer[]) as t(id)
+    LEFT JOIN posts p ON p.post_id = t.id WHERE p.post_id IS NULL;`,
+    [merits.map((merit) => merit.post_id)],
+  );
+
+  return values.map((value) => ({
+    post_id: value.id,
+    topic_id: merits.find((merit) => merit.post_id === value.id).topic_id,
+  }));
 }
 
 export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
-  await createConnection();
-  const postScraper = new PostScraper();
+  await connectDatabase();
   const queue = new Queue(1);
 
   const startChunkPage = 0;
@@ -170,26 +167,23 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
 
     const scrapePostsJob = postsMissingInDb.map((postMissing) =>
       queue.add(async () => {
-        const { post } = await postScraper.scrapePost(postMissing.post_id);
+        const { post } = await scrapePost(postMissing.post_id, postMissing.topic_id);
 
         if (!post) {
           throw new Error('Could not scrape post');
         }
 
-        const queryResults = await createQueryBuilder()
-          .insert()
-          .into('posts')
-          .values([post])
-          .returning('post_id')
-          .execute();
+        const postFields = { ...post };
+        delete postFields.edited;
+        const queryResults = await db
+          .insert(postsTable)
+          .values([postFields])
+          .onConflictDoNothing({ target: postsTable.post_id })
+          .returning({ post_id: postsTable.post_id });
 
-        postsInserted.push(...queryResults.generatedMaps);
+        postsInserted.push(...queryResults);
 
-        console.log(
-          'inserted',
-          queryResults.generatedMaps.length,
-          `(total of ${postsInserted.length})`,
-        );
+        console.log('inserted', queryResults.length, `(total of ${postsInserted.length})`);
 
         return queryResults;
       }),
@@ -198,27 +192,27 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
     await Promise.allSettled(scrapePostsJob);
     console.log('total posts inserted', postsInserted.length);
 
-    const usersInPostsDb: Array<{
+    const { rows: usersInPostsDb } = await pool.query<{
       author: string;
       author_uid: number;
       post_id: number;
       topic_id: number;
-    }> = await getManager().query(
-      `SELECT author, author_uid, post_id, topic_idFROM posts WHERE post_id = ANY($1::integer[]) AND topic_id = ANY($2::integer[]) ORDER BY date DESC;`,
+    }>(
+      `SELECT author, author_uid, post_id, topic_id FROM posts WHERE post_id = ANY($1::integer[]) AND topic_id = ANY($2::integer[]) ORDER BY date DESC;`,
       [
         meritsMissingInDb.map((merit) => merit.post_id),
         meritsMissingInDb.map((merit) => merit.topic_id),
       ],
     );
 
-    const usersInMeritsDb: Array<{
+    const { rows: usersInMeritsDb } = await pool.query<{
       receiver: string;
       receiver_uid: number;
       sender: string;
       sender_uid: number;
       post_id: number;
       topic_id: number;
-    }> = await getManager().query(
+    }>(
       `SELECT receiver, receiver_uid, sender, sender_uid, post_id, topic_id FROM merits WHERE receiver_uid = ANY($1::integer[]) OR sender_uid = ANY($1::integer[]) ORDER BY date DESC;`,
       [meritsMissingInDb.flatMap((merit) => [merit.receiver_uid, merit.sender_uid])],
     );
@@ -247,9 +241,7 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
       }
     });
 
-    const meritsRepository = container.resolve(MeritsRepository);
-
-    const meritsToInsert = meritsMissingInDb
+    const meritsToInsert: NewMerit[] = meritsMissingInDb
       .filter(
         (merit) =>
           users.has(merit.sender_uid) &&
@@ -261,27 +253,31 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
         const sender = users.get(merit.sender_uid);
         const receiver = users.get(merit.receiver_uid);
 
-        const createdMerit = meritsRepository.create({
+        return {
           ...merit,
           sender,
           receiver,
           notified: false,
           notified_to: [],
           checked: false,
-        });
-
-        return createdMerit;
+        };
       });
 
     if (meritsToInsert.length) {
-      const queryResults2 = await createQueryBuilder()
-        .insert()
-        .into('merits')
+      const queryResults2 = await db
+        .insert(meritsTable)
         .values(meritsToInsert)
-        .onConflict('("date", "amount", "post_id", "sender_uid") DO NOTHING')
-        .execute();
+        .onConflictDoNothing({
+          target: [
+            meritsTable.date,
+            meritsTable.amount,
+            meritsTable.post_id,
+            meritsTable.sender_uid,
+          ],
+        })
+        .returning({ id: meritsTable.id });
 
-      console.log('merits inserted', queryResults2.generatedMaps.length);
+      console.log('merits inserted', queryResults2.length);
     }
   }
 }

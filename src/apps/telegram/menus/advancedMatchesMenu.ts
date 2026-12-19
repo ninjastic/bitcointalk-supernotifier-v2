@@ -1,21 +1,22 @@
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
 import escape from 'escape-html';
 
-import type AdvancedMatch from '##/modules/posts/infra/typeorm/entities/AdvancedMatch';
+import type { AdvancedMatchWithRelations } from '##/platform/db/types';
 import type { AdvancedMatchDraft } from '../types/ISession';
 import type IMenuContext from '../types/IMenuContext';
 
-import FindAdvancedMatchesByIdService from '../services/FindAdvancedMatchesByIdService';
-import FindAdvancedMatchesByTelegramIdService from '../services/FindAdvancedMatchesByTelegramIdService';
-import RemoveAdvancedMatchService from '../services/RemoveAdvancedMatchService';
+import {
+  findAdvancedMatchById,
+  findAdvancedMatchesByTelegramId,
+  removeAdvancedMatch,
+} from '##/domain/tracking/advanced-matches';
 import { editHtml, editRich, editRichMenu } from './menu-utils';
 
-function label(advancedMatch: AdvancedMatch): string {
+function label(advancedMatch: AdvancedMatchWithRelations): string {
   return advancedMatch.name;
 }
 
-function buttonLabel(advancedMatch: AdvancedMatch): string {
+function buttonLabel(advancedMatch: AdvancedMatchWithRelations): string {
   const text = label(advancedMatch) ?? '???';
   return text.length > 35 ? `${text.slice(0, 35)}...` : text;
 }
@@ -25,11 +26,11 @@ function listItems<T>(items: T[] | undefined | null, render: (item: T) => string
   return items.map(render).join(', ');
 }
 
-function authorListHtml(authors: AdvancedMatch['authors']): string {
+function authorListHtml(authors: AdvancedMatchWithRelations['authors']): string {
   return listItems(authors, (a) => `<code>${escape(a.author)}</code>`);
 }
 
-function boardListHtml(boards: AdvancedMatch['boards']): string {
+function boardListHtml(boards: AdvancedMatchWithRelations['boards']): string {
   return listItems(boards, (b) =>
     b.board?.name
       ? `<code>${escape(b.board.name)}</code> (<code>${b.board_id}</code>)`
@@ -37,7 +38,7 @@ function boardListHtml(boards: AdvancedMatch['boards']): string {
   );
 }
 
-function topicListHtml(topics: AdvancedMatch['topics']): string {
+function topicListHtml(topics: AdvancedMatchWithRelations['topics']): string {
   return listItems(topics, (t) =>
     t.topic?.post?.title
       ? `${escape(t.topic.post.title)} (<code>${t.topic_id}</code>)`
@@ -63,7 +64,7 @@ function draftTopicListHtml(draft: AdvancedMatchDraft | undefined | null): strin
   );
 }
 
-function formatAdvancedMatch(advancedMatch: AdvancedMatch): string {
+function formatAdvancedMatch(advancedMatch: AdvancedMatchWithRelations): string {
   return [
     '<h3><b>Advanced Match</b></h3>',
     '',
@@ -112,8 +113,7 @@ export function formatDraft(draft: IMenuContext['session']['advancedMatchDraft']
 }
 
 async function getAdvancedMatchById(id: string) {
-  const findAdvancedMatchesById = container.resolve(FindAdvancedMatchesByIdService);
-  return findAdvancedMatchesById.execute(id);
+  return findAdvancedMatchById(id);
 }
 
 const LIST_PAGE_SIZE = 10;
@@ -130,8 +130,7 @@ async function showList(ctx: IMenuContext) {
 
 export const advancedMatchListMenu = new Menu<IMenuContext>('aml')
   .dynamic(async (ctx, range) => {
-    const findMatches = container.resolve(FindAdvancedMatchesByTelegramIdService);
-    const matches = await findMatches.execute(String(ctx.chat.id));
+    const matches = await findAdvancedMatchesByTelegramId(String(ctx.chat.id));
 
     const page = ctx.session.advancedMatchListPage ?? 0;
     const totalPages = Math.max(1, Math.ceil(matches.length / LIST_PAGE_SIZE));
@@ -239,8 +238,7 @@ export const confirmRemoveAdvancedMatchMenu = new Menu<IMenuContext>('amr')
       return;
     }
 
-    const removeAdvancedMatch = container.resolve(RemoveAdvancedMatchService);
-    await removeAdvancedMatch.execute(matchId, String(ctx.chat.id));
+    await removeAdvancedMatch(matchId, String(ctx.chat.id));
 
     ctx.session.advancedMatchCurrentMatchId = null;
     ctx.session.advancedMatchListPage = 0;

@@ -2,15 +2,13 @@ import type { Conversation } from '@grammyjs/conversations';
 
 import { Menu } from '@grammyjs/menu';
 import { InlineKeyboard } from 'grammy';
-import { container } from 'tsyringe';
+
+import { createUser, findUserByTelegramId, updateUserByTelegramId } from '##/domain/users/users';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import CreateUserService from '##/modules/users/services/CreateUserService';
 import { mainMenu } from '../menus/mainMenu';
 import { mainMenuHtml, replyHtmlMenuFromConversation } from '../menus/menu-utils';
-import FindUserByTelegramIdService from '../services/FindUserByTelegramIdService';
-import UpdateUserByTelegramIdService from '../services/UpdateUserByTelegramIdService';
 
 const uidHelpInlineMenu = new Menu('uh').text("I don't know", async (ctx) =>
   ctx.replyWithPhoto('https://i.imgur.com/XFB3TeA.png'),
@@ -116,11 +114,7 @@ async function askForMentionType(
     { parse_mode: 'HTML', reply_markup: null },
   );
 
-  if (answer) {
-    return true;
-  }
-
-  return false;
+  return !answer;
 }
 
 async function setupConversation(
@@ -143,12 +137,10 @@ async function setupConversation(
     externalCtx.session.ignoreNestedQuotes = false;
   });
 
-  if (mentionsEnabled) {
-    const onlyDirectMentions = await askForMentionType(conversation, ctx);
-    await conversation.external((externalCtx) => {
-      externalCtx.session.onlyDirectMentions = onlyDirectMentions;
-    });
-  }
+  const onlyDirectMentions = mentionsEnabled && (await askForMentionType(conversation, ctx));
+  await conversation.external((externalCtx) => {
+    externalCtx.session.onlyDirectMentions = onlyDirectMentions;
+  });
 
   const meritsEnabled = await askForConfirmation(conversation, ctx, 'merits');
   await conversation.external((externalCtx) => {
@@ -156,18 +148,15 @@ async function setupConversation(
     externalCtx.session.isGroup = false;
   });
 
-  const createUser = container.resolve(CreateUserService);
-  const findUserByTelegramId = container.resolve(FindUserByTelegramIdService);
-  const updateUserByTelegramId = container.resolve(UpdateUserByTelegramIdService);
-
-  const userExists = await findUserByTelegramId.execute(String(ctx.chat.id));
+  const userExists = await findUserByTelegramId(String(ctx.chat.id));
 
   if (userExists) {
-    await updateUserByTelegramId.execute(String(ctx.chat.id), {
+    await updateUserByTelegramId(String(ctx.chat.id), {
       user_id: userId,
       username,
       alternative_usernames: [],
       enable_mentions: mentionsEnabled,
+      enable_only_direct_mentions: onlyDirectMentions,
       enable_ignore_nested_quotes: false,
       enable_new_notifications: userExists.enable_new_notifications,
       enable_merits: meritsEnabled,
@@ -177,11 +166,12 @@ async function setupConversation(
       is_group: false,
     });
   } else {
-    await createUser.execute({
+    await createUser({
       user_id: userId,
       username,
       alternative_usernames: [],
       enable_mentions: mentionsEnabled,
+      enable_only_direct_mentions: onlyDirectMentions,
       enable_ignore_nested_quotes: false,
       enable_new_notifications: false,
       enable_merits: meritsEnabled,

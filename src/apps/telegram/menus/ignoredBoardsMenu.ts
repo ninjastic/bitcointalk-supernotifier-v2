@@ -1,6 +1,10 @@
 import { Menu } from '@grammyjs/menu';
-import IgnoredBoard from '##/modules/posts/infra/typeorm/entities/IgnoredBoard';
-import { getRepository } from 'typeorm';
+
+import {
+  findIgnoredBoardsByTelegramId,
+  findOneIgnoredBoard,
+  removeIgnoredBoard,
+} from '##/domain/tracking/ignored-boards';
 
 import type IMenuContext from '../types/IMenuContext';
 
@@ -10,11 +14,7 @@ export const IGNORED_BOARDS_MENU_HTML =
   "<b>Ignored Boards</b>\n\nAdd or remove ignored boards so you don't get notifications from them.";
 
 async function getIgnoredBoard(telegramId: string, boardId: number) {
-  const ignoredBoardsRepository = getRepository(IgnoredBoard);
-  return ignoredBoardsRepository.findOne(
-    { telegram_id: telegramId, board_id: boardId },
-    { relations: ['board'] },
-  );
+  return findOneIgnoredBoard(telegramId, boardId);
 }
 
 async function ignoredBoardInfoHtml(ctx: IMenuContext) {
@@ -27,11 +27,7 @@ async function ignoredBoardInfoHtml(ctx: IMenuContext) {
 
 const confirmRemoveIgnoredBoardMenu = new Menu<IMenuContext>('ibr')
   .text('Yes, do it!', async (ctx) => {
-    const ignoredBoardsRepository = getRepository(IgnoredBoard);
-    await ignoredBoardsRepository.delete({
-      telegram_id: String(ctx.chat.id),
-      board_id: ctx.session.selectedIgnoredBoardId,
-    });
+    await removeIgnoredBoard(String(ctx.chat.id), ctx.session.selectedIgnoredBoardId);
     ctx.session.selectedIgnoredBoardId = null;
     await editHtmlMenu(ctx, IGNORED_BOARDS_MENU_HTML, ignoredBoardsMenu);
   })
@@ -59,11 +55,7 @@ const ignoredBoardInfoMenu = new Menu<IMenuContext>('ibi')
 
 const ignoredBoardsMenu = new Menu<IMenuContext>('ibm')
   .dynamic(async (ctx, range) => {
-    const ignoredBoardsRepository = getRepository(IgnoredBoard);
-    const ignoredBoards = await ignoredBoardsRepository.find({
-      where: { telegram_id: String(ctx.chat.id) },
-      relations: ['board'],
-    });
+    const ignoredBoards = await findIgnoredBoardsByTelegramId(String(ctx.chat.id));
     const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(ignoredBoards.length / 10));
 

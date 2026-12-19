@@ -1,15 +1,17 @@
 import { Menu } from '@grammyjs/menu';
 import { StatelessQuestion } from '@grammyjs/stateless-question';
-import getPost from '##/modules/posts/services/get-post';
 import { format } from 'date-fns';
-import { container } from 'tsyringe';
+
+import { getPost } from '##/domain/posts/posts';
+import {
+  addIgnoredTopic,
+  getIgnoredTopicsByTelegramIdCached,
+  removeIgnoredTopic,
+} from '##/domain/tracking/ignored-topics';
+import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import AddIgnoredTopicService from '##/modules/posts/services/AddIgnoredTopicService';
-import RemoveIgnoredTopicService from '##/modules/posts/services/RemoveIgnoredTopicService';
-import logger from '##/platform/logging/logger';
-import FindIgnoredTopicsByTelegramIdService from '../services/FindIgnoredTopicsByTelegramIdService';
 import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
 
 export const IGNORED_TOPICS_MENU_HTML =
@@ -27,8 +29,7 @@ async function ignoredTopicInfoHtml(ctx: IMenuContext) {
 
 const confirmRemoveIgnoredTopicMenu = new Menu<IMenuContext>('itr')
   .text('Yes, do it!', async (ctx) => {
-    const removeIgnoredTopic = container.resolve(RemoveIgnoredTopicService);
-    await removeIgnoredTopic.execute(ctx.session.selectedIgnoredTopicPostId, String(ctx.chat.id));
+    await removeIgnoredTopic(ctx.session.selectedIgnoredTopicPostId, String(ctx.chat.id));
     ctx.session.selectedIgnoredTopicPostId = null;
     await editHtmlMenu(ctx, IGNORED_TOPICS_MENU_HTML, ignoredTopicsMenu);
   })
@@ -50,8 +51,7 @@ const ignoredTopicsMenuInfoMenu = new Menu<IMenuContext>('iti')
 
 const ignoredTopicsMenu = new Menu<IMenuContext>('itm')
   .dynamic(async (ctx, range) => {
-    const findIgnoredTopicsByTelegramId = container.resolve(FindIgnoredTopicsByTelegramIdService);
-    const ignoredTopics = await findIgnoredTopicsByTelegramId.execute(String(ctx.chat.id));
+    const ignoredTopics = await getIgnoredTopicsByTelegramIdCached(String(ctx.chat.id));
     const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(ignoredTopics.length / 10));
 
@@ -120,15 +120,13 @@ const addIgnoredTopicLinkQuestion = new StatelessQuestion(
       return;
     }
 
-    const addIgnoredTopic = container.resolve(AddIgnoredTopicService);
-
     try {
       await ctx.api.editMessageText(
         statusMessage.chat.id,
         statusMessage.message_id,
         'We have added your request to the queue.\n\nThis will take a few seconds...',
       );
-      await addIgnoredTopic.execute(Number(topicId[1]), String(ctx.message.chat.id));
+      await addIgnoredTopic(Number(topicId[1]), String(ctx.message.chat.id));
       await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
       await replyHtmlMenu(ctx, IGNORED_TOPICS_MENU_HTML, ignoredTopicsMenu);
     } catch (error) {

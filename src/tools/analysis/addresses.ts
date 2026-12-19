@@ -1,25 +1,16 @@
 /* eslint-disable regexp/no-dupe-disjunctions */
-import 'reflect-metadata';
 import 'dotenv/config';
-import type { InsertResult } from 'typeorm';
 
 import validate from 'bitcoin-address-validation';
 import { load } from 'cheerio';
-import { container } from 'tsyringe';
-import { createConnection, getManager } from 'typeorm';
 
-import '##/platform/container';
-import PostAddress from '##/modules/posts/infra/typeorm/entities/PostAddress';
-import GetPostsService from '##/modules/posts/services/GetPostsService';
-import GetCacheService from '##/platform/cache/providers/services/GetCacheService';
-import SaveCacheService from '##/platform/cache/providers/services/SaveCacheService';
-import { validateTronAddress } from '##/shared/services/utils';
+import { findPosts } from '##/domain/posts/posts';
+import { cache } from '##/platform/cache/cache';
+import { connectDatabase, db } from '##/platform/db/client';
+import { postsAddresses } from '##/platform/db/schema';
+import { validateTronAddress } from '##/platform/forum/utils';
 
-createConnection().then(async () => {
-  const getPosts = container.resolve(GetPostsService);
-  const saveCache = container.resolve(SaveCacheService);
-  const getCache = container.resolve(GetCacheService);
-
+connectDatabase().then(async () => {
   const bitcoinRegex =
     /(bc(0([ac-hj-np-z02-9]{39}|[ac-hj-np-z02-9]{59})|1[ac-hj-np-z02-9]{8,87})|[13][a-km-zA-HJ-NP-Z1-9]{25,35})/g;
   const ethereumRegex = /0x[a-fA-F0-9]{40}/g;
@@ -33,10 +24,10 @@ createConnection().then(async () => {
   while (await stillHas) {
     const lastPostId = startOver
       ? null
-      : await getCache.execute<number>('analysis:AddressesPostLastId');
+      : await cache.recover<number>('analysis:AddressesPostLastId');
     console.log('lastPostId', lastPostId);
 
-    const posts = await getPosts.execute({ last: lastPostId, limit });
+    const posts = await findPosts({ last: lastPostId ?? undefined, limit });
 
     const operations = [];
 
@@ -110,17 +101,14 @@ createConnection().then(async () => {
     const first = posts[0];
     const last = posts[posts.length - 1];
 
-    const manager = getManager();
-    let inserted = null as InsertResult;
+    let inserted: Array<{ id: string }> | null = null;
 
     if (operations.length) {
-      inserted = await manager
-        .createQueryBuilder()
-        .insert()
-        .into(PostAddress)
+      inserted = await db
+        .insert(postsAddresses)
         .values(operations)
-        .onConflict(`("address", "post_id") DO NOTHING`)
-        .execute();
+        .onConflictDoNothing({ target: [postsAddresses.address, postsAddresses.post_id] })
+        .returning({ id: postsAddresses.id });
     }
 
     if (operations.length === 0 && posts.length < limit) {
@@ -130,12 +118,12 @@ createConnection().then(async () => {
     }
 
     if (last && inserted) {
-      console.log(`Inserted ${inserted.raw.length}, first: ${first.post_id} last: ${last.post_id}`);
+      console.log(`Inserted ${inserted.length}, first: ${first.post_id} last: ${last.post_id}`);
     } else {
       console.log('Nothing was inserted...');
     }
 
-    await saveCache.execute('analysis:AddressesPostLastId', last.post_id);
+    await cache.save('analysis:AddressesPostLastId', last.post_id);
 
     if (startOver) {
       startOver = false;

@@ -1,16 +1,14 @@
-import type { Repository } from 'typeorm';
-
-import { sponsorTextsForSimpleX } from '##/config/sponsor';
-import Merit from '##/modules/merits/infra/typeorm/entities/Merit';
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
-import logger from '##/platform/logging/logger';
-import redis from '##/platform/cache/redis';
-import '##/platform/container';
-import { createMentionRegex, isUserMentionedInPost } from '##/shared/services/utils';
+import { and, asc, gt, gte, or } from 'drizzle-orm';
 import { load } from 'cheerio';
 import { sub } from 'date-fns';
 import pluralize from 'pluralize';
-import { getRepository, MoreThan, MoreThanOrEqual } from 'typeorm';
+
+import { getRedisClient } from '##/platform/cache/cache';
+import { sponsorTextsForSimpleX } from '##/platform/config/constants';
+import { db } from '##/platform/db/client';
+import { merits as meritsTable, posts as postsTable } from '##/platform/db/schema';
+import { createMentionRegex, isUserMentionedInPost } from '##/platform/forum/utils';
+import logger from '##/platform/logger';
 
 import type { SimpleX } from './main';
 
@@ -27,15 +25,11 @@ function getSponsorPhrase(contactId: number) {
 
 class Checker {
   simpleX: SimpleX;
-  postsRepository: Repository<Post>;
-  meritsRepository: Repository<Merit>;
   lastPostId: number;
   lastMeritDate: Date;
 
   constructor(simpleX: SimpleX) {
     this.simpleX = simpleX;
-    this.postsRepository = getRepository(Post);
-    this.meritsRepository = getRepository(Merit);
 
     this.lastPostId = 0;
     this.lastMeritDate = sub(new Date(), { hours: 24 });
@@ -58,6 +52,11 @@ class Checker {
   }
 
   async run() {
+    // Include transactions committed just after the previous scan began. SQLite
+    // notification keys suppress repeats within the overlapping interval.
+    const started = new Date();
+    const previous = await this.simpleX.db.getLastChecked({ type: LastCheckedType.INGESTION });
+    const since = sub(previous ? new Date(previous.key) : started, { minutes: 1 });
     const lastCheckedPost = await this.simpleX.db.getLastChecked({ type: LastCheckedType.POST_ID });
 
     if (lastCheckedPost) {
@@ -72,13 +71,18 @@ class Checker {
       this.lastMeritDate = new Date(lastCheckedMerit.key);
     }
 
-    const posts = await this.postsRepository.find({
-      where: {
-        post_id: MoreThan(this.lastPostId),
-        date: MoreThanOrEqual(sub(new Date(), { minutes: 30 })),
-      },
-      order: { post_id: 'ASC' },
-    });
+    const redis = getRedisClient();
+
+    const posts = await db
+      .select()
+      .from(postsTable)
+      .where(
+        and(
+          or(gt(postsTable.post_id, this.lastPostId), gte(postsTable.created_at, since)),
+          gte(postsTable.date, sub(new Date(), { minutes: 30 })),
+        ),
+      )
+      .orderBy(asc(postsTable.post_id));
 
     const twentyFourHoursAgo = sub(new Date(), { hours: 24 });
     if (this.lastMeritDate < twentyFourHoursAgo) {
@@ -89,12 +93,13 @@ class Checker {
       });
     }
 
-    const merits = await this.meritsRepository.find({
-      where: {
-        date: MoreThan(this.lastMeritDate),
-      },
-      relations: ['post'],
-      order: { date: 'ASC' },
+    const merits = await db.query.merits.findMany({
+      where: and(
+        gte(meritsTable.date, twentyFourHoursAgo),
+        or(gt(meritsTable.date, this.lastMeritDate), gte(meritsTable.created_at, since)),
+      ),
+      with: { post: true },
+      orderBy: [asc(meritsTable.date)],
     });
 
     const trackedPhrases = await this.simpleX.db.getTrackedPhrases();
@@ -112,7 +117,7 @@ class Checker {
     for (const post of posts) {
       logger.debug(`Checking post ${post.post_id}`);
       const ignoringPostAuthor = ignoredUsers.filter(
-        (ignoredUser) => ignoredUser.username.toLowerCase() === post.author,
+        (ignoredUser) => ignoredUser.username.toLowerCase() === post.author.toLowerCase(),
       );
       const ignoringPostTopic = ignoredTopics.filter(
         (ignoredTopic) => ignoredTopic.topic_id === post.topic_id,
@@ -143,7 +148,6 @@ class Checker {
         logger.info({ contactId: user.contact_id, post }, 'Sending mention notification');
 
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
-        await redis.set(key, '1', 'EX', 60 * 30 * 1000);
         const messageText = `💬 Mentioned by *${post.author}* in *${
           post.title
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
@@ -167,6 +171,7 @@ class Checker {
             sent: false,
           });
         }
+        await redis.set(key, '1', 'EX', 1800);
         notifiedSet.add(`${user.contact_id}:${post.post_id}`);
       }
 
@@ -189,7 +194,6 @@ class Checker {
         logger.info({ contactId: user.contact_id, post }, 'Sending tracked user notification');
 
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
-        await redis.set(key, '1', 'EX', 60 * 30 * 1000);
         const messageText = `👤 New reply by tracked user *${post.author}* on *${
           post.title
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
@@ -213,6 +217,7 @@ class Checker {
             sent: false,
           });
         }
+        await redis.set(key, '1', 'EX', 1800);
         notifiedSet.add(`${user.contact_id}:${post.post_id}`);
       }
 
@@ -235,7 +240,6 @@ class Checker {
         logger.info({ contactId: user.contact_id, post }, 'Sending tracked topic notification');
 
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
-        await redis.set(key, '1', 'EX', 60 * 30 * 1000);
         const messageText = `📄 New reply by *${post.author}* on tracked topic *${
           post.title
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
@@ -259,6 +263,7 @@ class Checker {
             sent: false,
           });
         }
+        await redis.set(key, '1', 'EX', 1800);
         notifiedSet.add(`${user.contact_id}:${post.post_id}`);
       }
 
@@ -283,7 +288,6 @@ class Checker {
         logger.info({ contactId: user.contact_id, post }, 'Sending tracked phrase notification');
 
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
-        await redis.set(key, '1', 'EX', 60 * 30 * 1000);
         const messageText = `🔠 Found tracked phrase *${trackedPhrase.phrase}* by *${post.author}* in *${
           post.title
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
@@ -307,12 +311,13 @@ class Checker {
             sent: false,
           });
         }
+        await redis.set(key, '1', 'EX', 1800);
         notifiedSet.add(`${user.contact_id}:${post.post_id}`);
       }
     }
 
     if (posts.length > 0) {
-      this.lastPostId = posts[posts.length - 1].post_id;
+      this.lastPostId = Math.max(this.lastPostId, posts[posts.length - 1].post_id);
       await this.simpleX.db.updateLastChecked({
         type: LastCheckedType.POST_ID,
         key: this.lastPostId.toString(),
@@ -337,7 +342,6 @@ class Checker {
         logger.info({ contactId: user.contact_id, merit }, 'Sending merit notification');
 
         const postUrl = `https://bitcointalk.org/index.php?topic=${merit.topic_id}.msg${merit.post_id}#msg${merit.post_id}`;
-        await redis.set(key, '1', 'EX', 60 * 24 * 1000);
         const messageText = `⭐️ Received *${merit.amount}* ${pluralize('merit', merit.amount)} by *${
           merit.sender
         }* for *${merit.post.title}* \n\n${postUrl}${getSponsorPhrase(user.contact_id)}`;
@@ -359,21 +363,30 @@ class Checker {
             sent: false,
           });
         }
+        await redis.set(key, '1', 'EX', 86400);
       }
     }
 
-    if (merits.length > 0) {
+    if (merits.length > 0 && merits[merits.length - 1].date > this.lastMeritDate) {
       this.lastMeritDate = merits[merits.length - 1].date;
       await this.simpleX.db.updateLastChecked({
         type: LastCheckedType.MERIT_DATE,
         key: this.lastMeritDate.toISOString(),
       });
     }
+    await this.simpleX.db.updateLastChecked({
+      type: LastCheckedType.INGESTION,
+      key: started.toISOString(),
+    });
   }
 
   async start() {
-    await this.run();
-    setTimeout(async () => this.start(), 1000 * 5);
+    try {
+      await this.run();
+    } catch (error) {
+      logger.error({ error }, 'SimpleX check failed');
+    }
+    setTimeout(() => void this.start(), 1000 * 5);
   }
 }
 

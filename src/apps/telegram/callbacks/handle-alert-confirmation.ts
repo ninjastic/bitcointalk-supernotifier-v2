@@ -1,10 +1,10 @@
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
 import type IMenuContext from '##/apps/telegram/types/IMenuContext';
 import type { Api, Bot, RawApi } from 'grammy';
 
-import { ADMIN_TELEGRAM_ID } from '##/config/admin';
-import SendGlobalNotificationService from '##/apps/telegram/notifications/SendGlobalNotificationService';
-import { container } from 'tsyringe';
+import { getTelegramBot } from '##/apps/telegram/bot';
+import { sendGlobalNotification } from '##/apps/telegram/notifications/send-global-notification';
+import { cache } from '##/platform/cache/cache';
+import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
 
 export function pendingAlertKey(id: string): string {
   return `globalNotificationPending:${id}`;
@@ -15,8 +15,6 @@ function isAdmin(ctx: IMenuContext): boolean {
 }
 
 export function handleAlertConfirmation(bot: Bot<IMenuContext, Api<RawApi>>): void {
-  const cache = container.resolve<ICacheProvider>('CacheRepository');
-
   bot.callbackQuery(/^alert-confirm:(send|cancel):(.+)$/, async (ctx) => {
     if (!isAdmin(ctx)) {
       await ctx.answerCallbackQuery('Not allowed');
@@ -45,8 +43,7 @@ export function handleAlertConfirmation(bot: Bot<IMenuContext, Api<RawApi>>): vo
     await ctx.answerCallbackQuery('Sending...');
     await ctx.editMessageText('Sending global notification...');
 
-    const sendGlobalNotification = container.resolve(SendGlobalNotificationService);
-    await sendGlobalNotification.execute(message).catch(async () => {
+    await sendGlobalNotification(getTelegramBot(), message).catch(async () => {
       await ctx.reply('Something went wrong.');
     });
   });

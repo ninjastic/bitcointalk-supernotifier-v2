@@ -1,11 +1,10 @@
-import type IUsersRepository from '##/modules/users/repositories/IUsersRepository';
-import type ICacheProvider from '##/platform/cache/providers/models/ICacheProvider';
 import type { CommandContext } from 'grammy';
 
-import { ADMIN_TELEGRAM_ID } from '##/config/admin';
+import { findAllUsers } from '##/domain/users/users';
+import { cache } from '##/platform/cache/cache';
+import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
 import { InlineKeyboard } from 'grammy';
 import { randomUUID } from 'node:crypto';
-import { container } from 'tsyringe';
 
 import type IMenuContext from '../types/IMenuContext';
 import { pendingAlertKey } from '../callbacks/handle-alert-confirmation';
@@ -16,9 +15,6 @@ function isAdmin(ctx: IMenuContext): boolean {
 }
 
 async function alertCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
-  const cacheRepository = container.resolve<ICacheProvider>('CacheRepository');
-  const usersRepository = container.resolve<IUsersRepository>('UsersRepository');
-
   if (!isAdmin(ctx)) {
     return;
   }
@@ -40,9 +36,9 @@ async function alertCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
   }
 
   const id = randomUUID();
-  const totalUsers = (await usersRepository.findAll(true)).length;
+  const totalUsers = (await findAllUsers(true)).length;
 
-  await cacheRepository.save(pendingAlertKey(id), message, 'EX', ALERT_PENDING_TTL_SECONDS);
+  await cache.save(pendingAlertKey(id), message, 'EX', ALERT_PENDING_TTL_SECONDS);
 
   const keyboard = new InlineKeyboard()
     .text('Send', `alert-confirm:send:${id}`)

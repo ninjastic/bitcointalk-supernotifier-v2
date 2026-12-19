@@ -1,57 +1,43 @@
-import 'reflect-metadata';
-import 'module-alias/register';
 import 'dotenv/config';
 import type { Job } from 'bullmq';
 
-import TelegramBot from '##/apps/telegram/bot';
+import TelegramBot, { setTelegramBot } from '##/apps/telegram/bot';
 import { Worker } from 'bullmq';
-import { container } from 'tsyringe';
-import '##/platform/container';
-import { createConnection } from 'typeorm';
 
-import type { JobRecipe } from '##/platform/queues/types/telegram';
+import type { JobRecipe } from '##/platform/queues/types';
 
-import cacheConfig from '##/config/cache';
-import logger from '##/platform/logging/logger';
-import SendApiNotificationService from '##/apps/telegram/notifications/SendApiNotificationService';
-import SendAdvancedMatchNotificationService from '##/apps/telegram/notifications/SendAdvancedMatchNotificationService';
-import SendAutoTrackTopicNotificationService from '##/apps/telegram/notifications/SendAutoTrackTopicNotificationService';
-import SendMentionNotification from '##/apps/telegram/notifications/send-mention-notification';
-import SendMeritNotificationService from '##/apps/telegram/notifications/SendMeritNotificationService';
-import SendRemovedTopicNotificationService from '##/apps/telegram/notifications/SendRemovedTopicNotificationService';
-import SendSigBanNotificationService from '##/apps/telegram/notifications/SendSigBanNotificationService';
-import SendTrackedBoardNotificationService from '##/apps/telegram/notifications/SendTrackedBoardNotificationService';
-import SendTrackedPhraseNotificationService from '##/apps/telegram/notifications/SendTrackedPhraseNotificationService';
-import SendTrackedTopicNotificationService from '##/apps/telegram/notifications/SendTrackedTopicNotificationService';
-import SendTrackedUserNotificationService from '##/apps/telegram/notifications/SendTrackedUserNotificationService';
-import telegramQueue from '##/platform/queues/telegramQueue';
+import { sendAdvancedMatchNotification } from '##/apps/telegram/notifications/send-advanced-match-notification';
+import { sendApiNotification } from '##/apps/telegram/notifications/send-api-notification';
+import { sendAutoTrackTopicNotification } from '##/apps/telegram/notifications/send-auto-track-topic-notification';
+import { sendMentionNotification } from '##/apps/telegram/notifications/send-mention-notification';
+import { sendMeritNotification } from '##/apps/telegram/notifications/send-merit-notification';
+import { sendRemovedTopicNotification } from '##/apps/telegram/notifications/send-removed-topic-notification';
+import { sendSigBanNotification } from '##/apps/telegram/notifications/send-sig-ban-notification';
+import { sendTrackedBoardNotification } from '##/apps/telegram/notifications/send-tracked-board-notification';
+import { sendTrackedPhraseNotification } from '##/apps/telegram/notifications/send-tracked-phrase-notification';
+import { sendTrackedTopicNotification } from '##/apps/telegram/notifications/send-tracked-topic-notification';
+import { sendTrackedUserNotification } from '##/apps/telegram/notifications/send-tracked-user-notification';
+import { getRedisConfig } from '##/platform/cache/cache';
+import { closeDatabase, connectDatabase } from '##/platform/db/client';
+import logger from '##/platform/logger';
+import { telegramBackoff, TELEGRAM_QUEUE_NAME } from '##/platform/queues/telegram';
 
 async function main() {
-  await createConnection();
+  await connectDatabase();
 
-  container.registerSingleton('TelegramBot', TelegramBot);
-  const bot = container.resolve<TelegramBot>('TelegramBot');
-  const sendMentionNotification = container.resolve(SendMentionNotification);
-  const sendMeritNotification = container.resolve(SendMeritNotificationService);
-  const sendTrackedTopicNotification = container.resolve(SendTrackedTopicNotificationService);
-  const sendRemovedTopicNotification = container.resolve(SendRemovedTopicNotificationService);
-  const sendTrackedPhraseNotification = container.resolve(SendTrackedPhraseNotificationService);
-  const sendTrackedBoardNotification = container.resolve(SendTrackedBoardNotificationService);
-  const sendTrackedUserNotification = container.resolve(SendTrackedUserNotificationService);
-  const sendAdvancedMatchNotification = container.resolve(SendAdvancedMatchNotificationService);
-  const sendApiNotification = container.resolve(SendApiNotificationService);
-  const sendAutoTrackTopicNotification = container.resolve(SendAutoTrackTopicNotificationService);
-  const sendSigBanNotification = container.resolve(SendSigBanNotificationService);
+  const bot = new TelegramBot();
+  setTelegramBot(bot);
 
   const jobRecipes: JobRecipe = {
     sendMentionNotification: async (job) => {
       const { user, post, history, mentionType } = job.data;
-      await sendMentionNotification.execute({ bot, user, post, history, mentionType });
+      await sendMentionNotification({ bot, job, user, post, history, mentionType });
     },
     sendMeritNotification: async (job) => {
       const { merit, user, scrapedPostTitle = null } = job.data;
-      await sendMeritNotification.execute({
+      await sendMeritNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         merit,
         scrapedPostTitle,
@@ -59,12 +45,13 @@ async function main() {
     },
     sendTopicTrackingNotification: async (job) => {
       const { post, user } = job.data;
-      await sendTrackedTopicNotification.execute({ bot, telegramId: user.telegram_id, post });
+      await sendTrackedTopicNotification({ bot, job, telegramId: user.telegram_id, post });
     },
     sendRemovedTopicNotification: async (job) => {
       const { postsDeleted, user, modLog } = job.data;
-      await sendRemovedTopicNotification.execute({
+      await sendRemovedTopicNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         posts: postsDeleted,
         modLog,
@@ -72,8 +59,9 @@ async function main() {
     },
     sendPhraseTrackingNotification: async (job) => {
       const { post, user, trackedPhrase } = job.data;
-      await sendTrackedPhraseNotification.execute({
+      await sendTrackedPhraseNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         post,
         phrase: trackedPhrase.phrase,
@@ -81,21 +69,29 @@ async function main() {
     },
     sendTrackedBoardNotification: async (job) => {
       const { post, user, trackedBoard } = job.data;
-      await sendTrackedBoardNotification.execute({
+      await sendTrackedBoardNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         post,
         trackedBoard,
       });
     },
     sendTrackedUserNotification: async (job) => {
-      const { post, user } = job.data;
-      await sendTrackedUserNotification.execute({ bot, telegramId: user.telegram_id, post });
+      const { post, user, isTopic } = job.data;
+      await sendTrackedUserNotification({
+        bot,
+        job,
+        telegramId: user.telegram_id,
+        post,
+        isTopic,
+      });
     },
     sendAdvancedMatchNotification: async (job) => {
       const { post, user, advancedMatch } = job.data;
-      await sendAdvancedMatchNotification.execute({
+      await sendAdvancedMatchNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         post,
         advancedMatch,
@@ -103,20 +99,22 @@ async function main() {
     },
     sendApiNotification: async (job) => {
       const { telegram_id, message } = job.data;
-      await sendApiNotification.execute({ bot, telegramId: telegram_id, message });
+      await sendApiNotification({ bot, job, telegramId: telegram_id, message });
     },
     sendAutoTrackTopicRequestNotification: async (job) => {
       const { topic, user } = job.data;
-      await sendAutoTrackTopicNotification.execute({
+      await sendAutoTrackTopicNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         topic,
       });
     },
     sendSigBanNotification: async (job) => {
       const { user, modLog } = job.data;
-      await sendSigBanNotification.execute({
+      await sendSigBanNotification({
         bot,
+        job,
         telegramId: user.telegram_id,
         modLog,
       });
@@ -124,7 +122,7 @@ async function main() {
   };
 
   const worker = new Worker(
-    telegramQueue.name,
+    TELEGRAM_QUEUE_NAME,
     async (job: Job) => {
       const jobRecipe = jobRecipes[job.name as keyof JobRecipe];
 
@@ -135,7 +133,8 @@ async function main() {
       await (jobRecipe as (job: Job) => Promise<void>)(job);
     },
     {
-      connection: { ...cacheConfig.config.redis, connectionName: 'TelegramQueue' },
+      connection: { ...getRedisConfig(), connectionName: 'TelegramQueue' },
+      settings: { backoffStrategy: telegramBackoff },
       limiter: { max: 10, duration: 1000 },
     },
   );
@@ -169,7 +168,8 @@ async function main() {
     if (process.env.NODE_ENV === 'production' && bot.runner.isRunning()) {
       await bot.runner.stop();
     }
-
+    await worker.close();
+    await closeDatabase();
     process.exit(0);
   });
 }

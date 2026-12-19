@@ -1,26 +1,24 @@
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
 
-import type TrackedUser from '##/modules/posts/infra/typeorm/entities/TrackedUser';
+import {
+  deleteTrackedUser,
+  findOneTrackedUser,
+  findTrackedUsersByTelegramId,
+  updateTrackedUserOnlyTopics,
+} from '##/domain/tracking/tracked-users';
+
 import type IMenuContext from '../types/IMenuContext';
 
-import TrackedUsersRepository from '##/modules/posts/infra/typeorm/repositories/TrackedUsersRepository';
 import { editHtml, editHtmlMenu } from './menu-utils';
 
 export const TRACKED_USERS_MENU_HTML =
   '<b>Tracked Users</b>\n\nGet notified for new posts from your favorite users.';
 
 async function getTrackedUser(telegramId: string, username: string) {
-  const trackedUsersRepository = container.resolve(TrackedUsersRepository);
-  return trackedUsersRepository.findOne({
+  return findOneTrackedUser({
     telegram_id: telegramId,
     username: username.toLowerCase(),
   });
-}
-
-async function saveTrackedUser(trackedUser: TrackedUser) {
-  const trackedUsersRepository = container.resolve(TrackedUsersRepository);
-  return trackedUsersRepository.save(trackedUser);
 }
 
 async function trackedUserInfoHtml(ctx: IMenuContext) {
@@ -30,8 +28,7 @@ async function trackedUserInfoHtml(ctx: IMenuContext) {
 
 const confirmRemoveTrackedUserMenu = new Menu<IMenuContext>('tur')
   .text('Yes, do it!', async (ctx) => {
-    const trackedUsersRepository = container.resolve(TrackedUsersRepository);
-    await trackedUsersRepository.delete(String(ctx.chat.id), ctx.session.selectedTrackedUser);
+    await deleteTrackedUser(String(ctx.chat.id), ctx.session.selectedTrackedUser);
     ctx.session.selectedTrackedUser = null;
     await editHtmlMenu(ctx, TRACKED_USERS_MENU_HTML, trackedUsersMenu);
   })
@@ -61,8 +58,11 @@ const trackedUserInfoMenu = new Menu<IMenuContext>('tui')
         String(ctx.chat.id),
         ctx.session.selectedTrackedUser,
       );
-      trackedUser.only_topics = !trackedUser.only_topics;
-      await saveTrackedUser(trackedUser);
+      await updateTrackedUserOnlyTopics(
+        trackedUser.telegram_id,
+        trackedUser.username,
+        !trackedUser.only_topics,
+      );
       ctx.menu.update();
     },
   )
@@ -74,8 +74,7 @@ const trackedUserInfoMenu = new Menu<IMenuContext>('tui')
 
 const trackedUsersMenu = new Menu<IMenuContext>('tum')
   .dynamic(async (ctx, range) => {
-    const trackedUsersRepository = container.resolve(TrackedUsersRepository);
-    const trackedUsers = await trackedUsersRepository.findByTelegramId(String(ctx.chat.id));
+    const trackedUsers = await findTrackedUsersByTelegramId(String(ctx.chat.id));
     const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(trackedUsers.length / 10));
 

@@ -1,21 +1,22 @@
 import { Menu } from '@grammyjs/menu';
 import { StatelessQuestion } from '@grammyjs/stateless-question';
-import { container } from 'tsyringe';
+
+import {
+  addIgnoredUser,
+  getIgnoredUsersByTelegramIdCached,
+  removeIgnoredUser,
+} from '##/domain/users/ignored-users';
+import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import AddIgnoredUserService from '##/modules/users/services/AddIgnoredUserService';
-import RemoveIgnoredUserService from '##/modules/users/services/RemoveIgnoredUserService';
-import logger from '##/platform/logging/logger';
-import FindIgnoredUsersByTelegramIdService from '../services/FindIgnoredUsersByTelegramIdService';
 import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
 
 export const IGNORED_USERS_MENU_HTML =
   "<b>Ignored Users</b>\n\nAdd or remove ignored users so you don't get notifications from them.";
 
 async function getSelectedIgnoredUser(ctx: IMenuContext) {
-  const findIgnoredUsersByTelegramId = container.resolve(FindIgnoredUsersByTelegramIdService);
-  const ignoredUsers = await findIgnoredUsersByTelegramId.execute(String(ctx.chat.id));
+  const ignoredUsers = await getIgnoredUsersByTelegramIdCached(String(ctx.chat.id));
   const selected = ctx.session.selectedIgnoredUser;
   return ignoredUsers.find(
     (ignoredUser) => ignoredUser.id === selected || ignoredUser.username === selected,
@@ -31,8 +32,7 @@ const confirmRemoveIgnoredUserMenu = new Menu<IMenuContext>('iur')
   .text('Yes, do it!', async (ctx) => {
     const ignoredUser = await getSelectedIgnoredUser(ctx);
     if (ignoredUser) {
-      const removeIgnoredUser = container.resolve(RemoveIgnoredUserService);
-      await removeIgnoredUser.execute(ignoredUser.username, String(ctx.chat.id));
+      await removeIgnoredUser(ignoredUser.username, String(ctx.chat.id));
     }
     ctx.session.selectedIgnoredUser = null;
     await editHtmlMenu(ctx, IGNORED_USERS_MENU_HTML, ignoredUsersMenu);
@@ -58,8 +58,7 @@ const ignoredUsersMenuInfoMenu = new Menu<IMenuContext>('iui')
 
 const ignoredUsersMenu = new Menu<IMenuContext>('ium')
   .dynamic(async (ctx, range) => {
-    const findIgnoredUsersByTelegramId = container.resolve(FindIgnoredUsersByTelegramIdService);
-    const choices = await findIgnoredUsersByTelegramId.execute(String(ctx.chat.id));
+    const choices = await getIgnoredUsersByTelegramIdCached(String(ctx.chat.id));
     const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(choices.length / 10));
 
@@ -115,10 +114,8 @@ const addIgnoredUserQuestion = new StatelessQuestion(
       return;
     }
 
-    const addIgnoredUser = container.resolve(AddIgnoredUserService);
-
     try {
-      await addIgnoredUser.execute(text, String(ctx.msg!.chat.id));
+      await addIgnoredUser(text, String(ctx.msg!.chat.id));
       await replyHtmlMenu(ctx, IGNORED_USERS_MENU_HTML, ignoredUsersMenu);
     } catch (error) {
       if (error.message === 'User already being ignored.') {

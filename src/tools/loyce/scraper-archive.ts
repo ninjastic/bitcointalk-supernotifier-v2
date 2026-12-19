@@ -1,18 +1,17 @@
 /* eslint-disable regexp/no-misleading-capturing-group */
 /* eslint-disable regexp/no-super-linear-backtracking */
 import 'dotenv/config';
-import 'reflect-metadata';
+import type { NewPost } from '##/platform/db/types';
+
 import axios from 'axios';
 import { load } from 'cheerio';
 import { sub } from 'date-fns';
+import { eq } from 'drizzle-orm';
 import iconv from 'iconv-lite';
 import inquirer from 'inquirer';
-import { container } from 'tsyringe';
-import { createConnection, getManager } from 'typeorm';
 
-import '##/platform/container';
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
-import CreatePostService from '##/modules/posts/services/CreatePostService';
+import { connectDatabase, db } from '##/platform/db/client';
+import { posts } from '##/platform/db/schema';
 
 function sleep(ms) {
   return new Promise((resolve) => {
@@ -87,10 +86,7 @@ interface PromptResponse {
   to: string;
 }
 
-createConnection().then(async () => {
-  const manager = getManager();
-  const createPost = container.resolve(CreatePostService);
-
+connectDatabase().then(async () => {
   const { from, to } = await inquirer
     .prompt<PromptResponse>([
       {
@@ -113,16 +109,20 @@ createConnection().then(async () => {
   const numberOfPosts = Number(to) - Number(from);
   const loop = Array.from({ length: numberOfPosts });
 
-  let operations = [];
+  let operations: NewPost[] = [];
   let sinceLastBatch = 0;
 
   for await (const [n] of loop.entries()) {
     const currentId = Number(from) + Number(n);
     const currentIdFolder = currentId.toString().substring(0, 4);
 
-    const exists = await manager.query('SELECT post_id FROM posts WHERE post_id = $1', [currentId]);
+    const exists = await db
+      .select({ post_id: posts.post_id })
+      .from(posts)
+      .where(eq(posts.post_id, currentId))
+      .limit(1);
 
-    if (exists) {
+    if (exists.length) {
       console.log('Exists', currentId);
     } else {
       const response = await axios.get(
@@ -133,27 +133,17 @@ createConnection().then(async () => {
 
       if (post === 404) {
         console.log(`${currentId} not found.`);
-      } else if (post.post_id) {
-        const postCreated = createPost.execute(post as Post);
+      } else if (post && post.post_id) {
+        console.log('Scraped', currentIdFolder, currentId, operations.length);
+        operations.push(post as NewPost);
+        sinceLastBatch += 1;
 
-        if (postCreated.post_id) {
-          console.log('Scraped', currentIdFolder, currentId, operations.length);
-          operations.push(postCreated);
-          sinceLastBatch += 1;
+        if (sinceLastBatch >= 50) {
+          console.log('Inserting', operations.length);
+          await db.insert(posts).values(operations).onConflictDoNothing({ target: posts.post_id });
 
-          if (sinceLastBatch >= 50) {
-            console.log('Inserting', operations.length);
-            await manager
-              .createQueryBuilder()
-              .insert()
-              .into(Post)
-              .values(operations)
-              .onConflict('("post_id") DO NOTHING')
-              .execute();
-
-            operations = [];
-            sinceLastBatch = 0;
-          }
+          operations = [];
+          sinceLastBatch = 0;
         }
       } else {
         console.log('ERRO >>', currentIdFolder, currentId);
@@ -164,13 +154,7 @@ createConnection().then(async () => {
   }
 
   if (operations.length) {
-    await manager
-      .createQueryBuilder()
-      .insert()
-      .into(Post)
-      .values(operations)
-      .onConflict('("post_id") DO NOTHING')
-      .execute();
+    await db.insert(posts).values(operations).onConflictDoNothing({ target: posts.post_id });
   }
 
   console.log('-- Finished -- ');

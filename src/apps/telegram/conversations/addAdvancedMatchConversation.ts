@@ -1,10 +1,9 @@
 import type { Conversation } from '@grammyjs/conversations';
+import { eq } from 'drizzle-orm';
 import { InlineKeyboard } from 'grammy';
-import { getManager } from 'typeorm';
-import { container } from 'tsyringe';
 import escape from 'escape-html';
 
-import type ICreateAdvancedMatchDTO from '##/modules/posts/dtos/ICreateAdvancedMatchDTO';
+import type { CreateAdvancedMatchInput } from '##/domain/tracking/advanced-matches';
 import type IMenuContext from '../types/IMenuContext';
 import type {
   AdvancedMatchDraft,
@@ -14,8 +13,10 @@ import type {
   DraftTopic,
 } from '../types/ISession';
 
-import CreateAdvancedMatchService from '../services/CreateAdvancedMatchService';
-import UpdateAdvancedMatchService from '../services/UpdateAdvancedMatchService';
+import { getBoardNameById } from '##/domain/posts/boards';
+import { createAdvancedMatch, updateAdvancedMatch } from '##/domain/tracking/advanced-matches';
+import { db } from '##/platform/db/client';
+import { posts, topics } from '##/platform/db/schema';
 import { advancedMatchListMenu, formatDraft, LIST_HTML } from '../menus/advancedMatchesMenu';
 import { mainMenu } from '../menus/mainMenu';
 import {
@@ -24,7 +25,6 @@ import {
   replyHtmlMenuFromConversation,
   replyRichMenuFromConversation,
 } from '../menus/menu-utils';
-import GetBoardNameFromIdService from '##/modules/posts/services/GetBoardNameFromIdService';
 
 // --- Constants ---
 
@@ -85,7 +85,7 @@ function promptKeyboard(field: AdvancedMatchDraftField): InlineKeyboard {
   return kb.text('Cancel', CANCEL);
 }
 
-function toDTO(draft: AdvancedMatchDraft, telegramId: string): ICreateAdvancedMatchDTO {
+function toDTO(draft: AdvancedMatchDraft, telegramId: string): CreateAdvancedMatchInput {
   return {
     telegram_id: telegramId,
     name: draft.name!,
@@ -144,15 +144,16 @@ function buildMultiKeyboard(
 // --- Async Utilities (I/O, no conversation dependency) ---
 
 async function resolveBoardName(boardId: number): Promise<string | null> {
-  const getBoardName = container.resolve(GetBoardNameFromIdService);
-  return (await getBoardName.execute(boardId)) || null;
+  return (await getBoardNameById(boardId)) || null;
 }
 
 async function resolveTopicTitle(topicId: number): Promise<string | null> {
-  const result = await getManager().query(
-    'SELECT p.title FROM topics t JOIN posts p ON t.post_id = p.post_id WHERE t.topic_id = $1 LIMIT 1',
-    [topicId],
-  );
+  const result = await db
+    .select({ title: posts.title })
+    .from(topics)
+    .innerJoin(posts, eq(topics.post_id, posts.post_id))
+    .where(eq(topics.topic_id, topicId))
+    .limit(1);
   return result.length ? result[0].title : null;
 }
 
@@ -268,11 +269,9 @@ async function saveDraft(
 
     try {
       if (draft.id) {
-        const update = container.resolve(UpdateAdvancedMatchService);
-        await update.execute(draft.id, telegramId, toDTO(draft, telegramId) as any);
+        await updateAdvancedMatch(draft.id, telegramId, toDTO(draft, telegramId));
       } else {
-        const create = container.resolve(CreateAdvancedMatchService);
-        await create.execute(toDTO(draft, telegramId));
+        await createAdvancedMatch(toDTO(draft, telegramId));
       }
 
       externalCtx.session.advancedMatchDraft = null;

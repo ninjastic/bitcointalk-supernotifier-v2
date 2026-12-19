@@ -2,7 +2,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import esClient from '##/platform/elasticsearch/client';
+import { getElasticClient } from '##/platform/elastic/client';
 
 const fileName = process.argv[2];
 const USER_ID = process.argv[3];
@@ -27,7 +27,7 @@ function saveIdsToJson(ids: string[]) {
 }
 
 async function main() {
-  const results = await esClient.search({
+  const results = await getElasticClient().search({
     index: 'posts',
     track_total_hits: true,
     size: 10000,

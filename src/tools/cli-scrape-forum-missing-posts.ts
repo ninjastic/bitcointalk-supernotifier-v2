@@ -1,18 +1,12 @@
-import 'reflect-metadata';
 import 'dotenv/config';
-import type { PostScraper } from '##/modules/posts/services/scraper/post-scraper';
+import type { NewPost, NewTopic } from '##/platform/db/types';
 
-import Topic from '##/modules/posts/infra/typeorm/entities/Topic';
 import inquirer from 'inquirer';
 
-import '##/platform/container';
+import { scrapePost } from '##/domain/posts/scraper/post-scraper';
+import { connectDatabase, db, pool } from '##/platform/db/client';
+import { posts, postsMissing, topics } from '##/platform/db/schema';
 
-import { container } from 'tsyringe';
-import { createConnection } from 'typeorm';
-
-import Post from '##/modules/posts/infra/typeorm/entities/Post';
-import PostMissing from '##/modules/posts/infra/typeorm/entities/PostMissing';
-import CreatePostService from '##/modules/posts/services/CreatePostService';
 import { scrapeLoyceArchivePost } from './loyce/utils';
 
 interface PromptAnswers {
@@ -44,7 +38,7 @@ async function scrape() {
     },
   ]);
 
-  const connection = await createConnection();
+  await connectDatabase();
 
   const query = `
     WITH
@@ -71,15 +65,12 @@ async function scrape() {
     id ASC
   `;
 
-  const missingIds: number[] = await connection.manager
-    .query(query, [answers.startPostId, answers.endPostId])
-    .then((results) => results.map((row) => row.id));
+  const missingIds: number[] = await pool
+    .query<{ id: number }>(query, [answers.startPostId, answers.endPostId])
+    .then((results) => results.rows.map((row) => row.id));
 
   console.log(`Range: [${answers.startPostId}, ${answers.endPostId}]`);
   console.log(`Found missing ids: ${missingIds.length}`);
-
-  const postScraper = container.resolve<PostScraper>('PostScraper');
-  const createPost = container.resolve(CreatePostService);
 
   for (let i = 0; i < missingIds.length; i += BATCH_SIZE) {
     const batch = missingIds.slice(i, i + BATCH_SIZE);
@@ -87,18 +78,20 @@ async function scrape() {
       `Processing batch ${i / BATCH_SIZE + 1} of ${Math.ceil(missingIds.length / BATCH_SIZE)}`,
     );
 
-    const postsToInsert: Post[] = [];
-    const topicsToInsert: Topic[] = [];
-    const idsNotFound = [];
+    const postsToInsert: NewPost[] = [];
+    const topicsToInsert: NewTopic[] = [];
+    const idsNotFound: Array<{ id: number; verified_at: Date }> = [];
 
     for await (const id of batch) {
       console.log(`Checking post of id ${id}`);
 
-      const { post: forumPost, topic } = await postScraper.scrapePost(id);
+      const { post: forumPost, topic } = await scrapePost(id);
       const loycePost = await scrapeLoyceArchivePost(id);
 
       if (forumPost) {
-        const post: Post = { ...forumPost, content: loycePost?.content ?? forumPost.content };
+        const postFields = { ...forumPost };
+        delete postFields.edited;
+        const post: NewPost = { ...postFields, content: loycePost?.content ?? postFields.content };
         if (topic) {
           topicsToInsert.push(topic);
         }
@@ -107,7 +100,7 @@ async function scrape() {
       }
 
       if (loycePost) {
-        const post: Post = createPost.execute({ ...loycePost, archive: true });
+        const post: NewPost = { ...loycePost, archive: true };
         postsToInsert.push(post);
         continue;
       }
@@ -119,35 +112,17 @@ async function scrape() {
 
     console.log('postsToInsert length', postsToInsert.length);
     if (postsToInsert.length) {
-      await connection.manager
-        .createQueryBuilder()
-        .insert()
-        .into(Post)
-        .values(postsToInsert)
-        .orIgnore()
-        .execute();
+      await db.insert(posts).values(postsToInsert).onConflictDoNothing();
     }
 
     console.log('topicsToInsert length', topicsToInsert.length);
     if (topicsToInsert.length) {
-      await connection.manager
-        .createQueryBuilder()
-        .insert()
-        .into(Topic)
-        .values(topicsToInsert)
-        .orIgnore()
-        .execute();
+      await db.insert(topics).values(topicsToInsert).onConflictDoNothing();
     }
 
     console.log('idsNotFound length', idsNotFound.length);
     if (idsNotFound.length) {
-      await connection.manager
-        .createQueryBuilder()
-        .insert()
-        .into(PostMissing)
-        .values(idsNotFound)
-        .orIgnore()
-        .execute();
+      await db.insert(postsMissing).values(idsNotFound).onConflictDoNothing();
     }
 
     await sleep(1000);

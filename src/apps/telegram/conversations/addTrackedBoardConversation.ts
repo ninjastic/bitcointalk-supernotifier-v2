@@ -1,14 +1,17 @@
 import type { Conversation } from '@grammyjs/conversations';
+import type { BoardSummary } from '##/domain/posts/boards';
+import type { TrackedBoardInput } from '##/domain/tracking/tracked-boards';
 
 import { Menu } from '@grammyjs/menu';
-import { container } from 'tsyringe';
 
-import type Board from '##/modules/posts/infra/typeorm/entities/Board';
+import { getBoardsList, getBoardWithChildren } from '##/domain/posts/boards';
+import {
+  batchSaveTrackedBoards,
+  findTrackedBoardsByTelegramId,
+} from '##/domain/tracking/tracked-boards';
+
 import type IMenuContext from '../types/IMenuContext';
 
-import TrackedBoardsRepository from '##/modules/posts/infra/typeorm/repositories/TrackedBoardsRepository';
-import GetBoardChildrensFromIdService from '##/modules/posts/services/GetBoardChildrensFromIdService';
-import GetBoardsListService from '##/modules/posts/services/GetBoardsListService';
 import { mainMenu } from '../menus/mainMenu';
 import { mainMenuHtml, replyHtmlMenuFromConversation } from '../menus/menu-utils';
 import trackedBoardsMenu from '../menus/trackedBoardsMenu';
@@ -26,10 +29,7 @@ export const cancelAddTrackedBoardPromptInlineMenu = new Menu('tbx').text({ text
 async function askForPrompt(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
-): Promise<Board[] | null> {
-  const getBoardsListService = new GetBoardsListService();
-  const getBoardChildrensFromIdService = container.resolve(GetBoardChildrensFromIdService);
-
+): Promise<BoardSummary[] | null> {
   const promptMessage = await ctx.reply('What is the ID or URL of the board you want to track?', {
     reply_markup: cancelAddTrackedBoardPromptInlineMenu,
   });
@@ -67,7 +67,7 @@ async function askForPrompt(
       boardId = Number(text);
     }
 
-    const boards = await getBoardsListService.execute(true);
+    const boards = await getBoardsList(true);
     const inputBoard = boards.find((_board) => _board.board_id === boardId);
 
     if (!inputBoard) {
@@ -75,7 +75,7 @@ async function askForPrompt(
       continue;
     }
 
-    const boardWithChilds = await getBoardChildrensFromIdService.execute(inputBoard.board_id);
+    const boardWithChilds = await getBoardWithChildren(inputBoard.board_id);
 
     let confirmMessage = `Do you want to add the board: <b>${inputBoard.name}</b>?`;
 
@@ -111,22 +111,19 @@ async function addTrackedBoardConversation(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
 ): Promise<void> {
-  const trackedBoardsRepository = container.resolve(TrackedBoardsRepository);
   const newBoards = await askForPrompt(conversation, ctx);
 
   if (!newBoards) {
     return;
   }
 
-  const userTrackedTopics = await trackedBoardsRepository.findByTelegramId(String(ctx.chat.id));
+  const userTrackedTopics = await findTrackedBoardsByTelegramId(String(ctx.chat.id));
 
-  const trackedBoardsToAdd = newBoards
-    .map((board) =>
-      trackedBoardsRepository.create({
-        board_id: board.board_id,
-        telegram_id: String(ctx.chat.id),
-      }),
-    )
+  const trackedBoardsToAdd: TrackedBoardInput[] = newBoards
+    .map((board) => ({
+      board_id: board.board_id,
+      telegram_id: String(ctx.chat.id),
+    }))
     .filter(
       (boardToAdd) =>
         !userTrackedTopics.find(
@@ -135,7 +132,7 @@ async function addTrackedBoardConversation(
     );
 
   const insertedTrackedBoards = await conversation.external(async () =>
-    trackedBoardsRepository.batchSave(trackedBoardsToAdd),
+    batchSaveTrackedBoards(trackedBoardsToAdd),
   );
 
   if (!insertedTrackedBoards.length) {

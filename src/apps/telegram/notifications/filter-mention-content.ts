@@ -1,4 +1,4 @@
-import type { MentionType } from '##/platform/queues/types/telegram';
+import type { MentionType } from '##/platform/queues/types';
 import type { Element } from 'domhandler';
 
 import { load } from 'cheerio';
