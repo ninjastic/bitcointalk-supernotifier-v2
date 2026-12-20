@@ -164,6 +164,7 @@ function runTarget(target: Target, options: Options): void {
   const args = [
     'compile',
     options.development ? '--development' : '--production',
+    '--keep-names',
     '--compile-autoload-dotenv',
     '--main-fields',
     'main',
