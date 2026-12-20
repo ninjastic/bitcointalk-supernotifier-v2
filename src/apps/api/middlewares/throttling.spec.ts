@@ -71,7 +71,6 @@ describe('route tiers', () => {
   test.each([
     '/',
     '/boards',
-    '/alerts',
     '/users/satoshi',
     '/users/id/123',
     '/posts/123/history',

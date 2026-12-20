@@ -4,7 +4,6 @@ import logger from '##/platform/logger';
 
 import { notificationRateLimiter } from '../middlewares/rateLimiter';
 import addressesRouter from './addresses';
-import alertsRouter from './alerts';
 import boardsRouter from './boards';
 import bpipRouter from './bpip';
 import meritsRouter from './merits';
@@ -20,7 +19,6 @@ routes.use('/posts', postsRouter);
 routes.use('/addresses', addressesRouter);
 routes.use('/users', usersRouter);
 routes.use('/boards', boardsRouter);
-routes.use('/alerts', alertsRouter);
 routes.use('/merits', meritsRouter);
 routes.use('/bpip', bpipRouter);
 routes.use('/meta', metaRouter);
