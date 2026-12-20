@@ -9,7 +9,9 @@ import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-export const hardResetConfirmInlineMenu = new Menu('hr')
+import { initialSession } from '../bot';
+
+export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
   .text('Yes, I want to delete everything', async (ctx) => {
     const telegramId = String(ctx.chat!.id);
 
@@ -22,7 +24,19 @@ export const hardResetConfirmInlineMenu = new Menu('hr')
 
     logger.info({ telegramId }, 'Hard reset command executed');
 
-    await db.transaction(async (tx) => {
+    const deletedMatches = await db.transaction(async (tx) => {
+      const matches = await tx.execute<{ id: string }>(
+        sql`DELETE FROM advanced_matches WHERE telegram_id = ${telegramId} RETURNING id`,
+      );
+      await tx.execute(sql`DELETE FROM notification_apikeys WHERE telegram_id = ${telegramId}`);
+      await tx.execute(sql`DELETE FROM notifications WHERE telegram_id = ${telegramId}`);
+      for (const table of ['posts', 'posts_history', 'merits', 'modlog']) {
+        await tx.execute(sql`
+          UPDATE ${sql.identifier(table)}
+          SET notified_to = array_remove(notified_to, ${telegramId}::bigint)
+          WHERE notified_to @> ARRAY[${telegramId}::bigint]
+        `);
+      }
       await tx.execute(sql`DELETE FROM tracked_topics_users WHERE telegram_id = ${telegramId}`);
       await tx.execute(sql`DELETE FROM tracked_users WHERE telegram_id = ${telegramId}`);
       await tx.execute(sql`DELETE FROM tracked_phrases WHERE telegram_id = ${telegramId}`);
@@ -46,10 +60,13 @@ export const hardResetConfirmInlineMenu = new Menu('hr')
       await tx.execute(sql`
         UPDATE users SET
           username = NULL,
+          alternative_usernames = '{}',
+          language = 'en',
           user_id = NULL,
           enable_mentions = FALSE,
           enable_merits = FALSE,
-          enable_modlogs = TRUE,
+          enable_modlogs = FALSE,
+          enable_legacy_notifications = FALSE,
           enable_auto_track_topics = FALSE,
           enable_only_direct_mentions = FALSE,
           enable_ignore_nested_quotes = FALSE,
@@ -57,21 +74,29 @@ export const hardResetConfirmInlineMenu = new Menu('hr')
           updated_at = NOW()
         WHERE telegram_id = ${telegramId}
       `);
+      return matches.rows;
     });
 
-    await cache.invalidate(`meritCount:${telegramId}`);
-
-    await cache.invalidate('trackedPhrases');
-    await cache.invalidate(`trackedPhrases:${telegramId}`);
-
-    await cache.invalidate(`trackedTopics:${telegramId}`);
-    await cache.invalidate('trackedTopics');
-
-    await cache.invalidate(`ignoredTopics:${telegramId}`);
-    await cache.invalidate('ignoredTopics');
-
-    await cache.invalidate(`ignoredUsers:${telegramId}`);
-    await cache.invalidate('ignoredUsers');
+    ctx.session = initialSession();
+    const subscriptions = [
+      'advancedMatches',
+      'trackedPhrases',
+      'trackedTopics',
+      'ignoredTopics',
+      'ignoredUsers',
+    ];
+    await Promise.all([
+      ctx.conversation.exitAll(),
+      cache.invalidate(`meritCount:${telegramId}`),
+      cache.invalidate(`${telegramId}:minTrackedBoardAuthorPostCount`),
+      cache.invalidate(`${telegramId}:postLength`),
+      cache.invalidateByPrefix(`trackedTopics:${telegramId}:*`),
+      ...subscriptions.flatMap((key) => [
+        cache.invalidate(key),
+        cache.invalidate(`${key}:${telegramId}`),
+      ]),
+      ...deletedMatches.map(({ id }) => cache.invalidate(`advancedMatches:id:${id}`)),
+    ]);
 
     await ctx.deleteMessage();
     await ctx.reply('Done, you can start over running the command /start');
@@ -88,7 +113,7 @@ async function hardresetCommand(ctx: CommandContext<IMenuContext>): Promise<void
   }
 
   await ctx.reply(
-    'Are you sure you want to hard reset your account?\n\nThis will delete <b>EVERYTHING</b> related to your account from our database:\n\n<b>Username</b>\n<b>Forum ID</b>\n<b>Tracked Users</b>\n<b>Tracked Topics</b>\n<b>Tracked Boards</b>\n<b>Ignored Users</b>\n<b>Ignored Topics</b>\n<b>Ignored Boards</b>',
+    'Are you sure you want to hard reset your account?\n\nThis will revoke your API keys, clear your forum identity and alternative usernames, delete all tracking and ignore lists, advanced rules and notification history, and reset your settings and session.',
     { reply_markup: hardResetConfirmInlineMenu, parse_mode: 'HTML' },
   );
 }
