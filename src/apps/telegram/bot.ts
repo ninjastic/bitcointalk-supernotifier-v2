@@ -188,7 +188,6 @@ class TelegramBot {
     this.instance.hears(/\/?length (.*)/i, lengthCommand);
     this.instance.hears(/\/?auth/i, authCommand);
     this.instance.hears(/\/?minposts? (.*)/i, minPostsCommand);
-    this.instance.command('reset', resetCommand);
     this.instance.command('hardreset', hardresetCommand);
 
     this.instance.command('dev', devCommand);
@@ -260,6 +259,8 @@ class TelegramBot {
         }),
       }),
     );
+    // Allow /reset to exit active conversations before conversation middleware intercepts updates.
+    this.instance.chatType('private').command('reset', resetCommand);
     this.instance.use(
       async (ctx, next) => {
         // Retire saved conversations with the old, incompatible replay format.
