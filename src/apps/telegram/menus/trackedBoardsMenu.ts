@@ -1,4 +1,6 @@
+import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
+import { offerUndo } from '../callbacks/handle-undo';
 
 import {
   deleteTrackedBoard,
@@ -22,14 +24,18 @@ async function trackedBoardInfoHtml(ctx: IMenuContext) {
     String(ctx.chat.id),
     ctx.session.selectedTrackedBoardId,
   );
-  return `<b>🗂️ Selected Tracked Board:</b>\n\n${trackedBoard.board_id} - ${trackedBoard.board.name}`;
+  return `<b>🗂️ Selected Tracked Board:</b>\n\n${trackedBoard.board_id} - ${escape(trackedBoard.board.name)}`;
 }
 
 const confirmRemoveTrackedBoardMenu = new Menu<IMenuContext>('tbr')
   .text('Yes, do it!', async (ctx) => {
-    await deleteTrackedBoard(String(ctx.chat.id), ctx.session.selectedTrackedBoardId);
+    const board_id = ctx.session.selectedTrackedBoardId;
+    const { affected } = await deleteTrackedBoard(String(ctx.chat.id), board_id);
     ctx.session.selectedTrackedBoardId = null;
-    await editHtmlMenu(ctx, TRACKED_BOARDS_MENU_HTML, trackedBoardsMenu);
+    await Promise.all([
+      editHtmlMenu(ctx, TRACKED_BOARDS_MENU_HTML, trackedBoardsMenu),
+      affected > 0 && offerUndo(ctx, { kind: 'board', board_id }, String(board_id)),
+    ]);
   })
   .row()
   .back('No, go back!', async (ctx) => {
@@ -44,7 +50,7 @@ const trackedBoardInfoMenu = new Menu<IMenuContext>('tbi')
     );
     await editHtml(
       ctx,
-      `Are you sure you want to remove the tracked board: <b>${trackedBoard.board.name}</b>?`,
+      `Are you sure you want to remove the tracked board: <b>${escape(trackedBoard.board.name)}</b>?`,
     );
   })
   .row()
@@ -94,7 +100,7 @@ const trackedBoardsMenu = new Menu<IMenuContext>('tbm')
     }
   })
   .text('✨ Add new', async (ctx) => {
-    await ctx.conversation.enter('addTrackedBoard', { overwrite: true });
+    await ctx.conversation.enter('addTracking', 'board');
   })
   .back('↩ Go Back', async (ctx) => {
     await editHtml(ctx, '<b>Notify me about...</b>\n\nChoose what should trigger notifications.');

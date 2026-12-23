@@ -1,3 +1,4 @@
+import { trackingResult, type TrackingResult } from './tracking-result';
 import type { Board, DeleteResult, TrackedBoard, User } from '##/platform/db/types';
 
 import { and, asc, eq } from 'drizzle-orm';
@@ -15,14 +16,19 @@ export interface TrackedBoardInput {
   telegram_id: string;
 }
 
-export async function saveTrackedBoard(data: TrackedBoardInput): Promise<TrackedBoard> {
-  const [created] = await db.insert(trackedBoards).values(data).returning();
-  return created;
+export async function saveTrackedBoard(
+  data: TrackedBoardInput,
+): Promise<TrackingResult<TrackedBoard>> {
+  const result = await batchSaveTrackedBoards([data]);
+  return result.status === 'created' ? trackingResult(result.item[0]) : result;
 }
 
-export async function batchSaveTrackedBoards(data: TrackedBoardInput[]): Promise<TrackedBoard[]> {
-  if (!data.length) return [];
-  return db.insert(trackedBoards).values(data).returning();
+export async function batchSaveTrackedBoards(
+  data: TrackedBoardInput[],
+): Promise<TrackingResult<TrackedBoard[]>> {
+  if (!data.length) return { status: 'already_tracked' };
+  const rows = await db.insert(trackedBoards).values(data).onConflictDoNothing().returning();
+  return trackingResult(rows.length ? rows : undefined);
 }
 
 export async function findAllTrackedBoards(): Promise<TrackedBoardWithRelations[]> {

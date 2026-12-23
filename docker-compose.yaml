@@ -64,12 +64,6 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-  ollama:
-    image: ollama/ollama:0.6.6
-    ports:
-      - '11434:11434'
-    volumes:
-      - ollama-local:/root/.ollama
 
 networks:
   supernotifier:
@@ -78,4 +72,3 @@ networks:
 
 volumes:
   elasticsearch:
-  ollama-local:

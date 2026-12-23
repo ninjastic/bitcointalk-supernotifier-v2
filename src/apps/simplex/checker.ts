@@ -4,7 +4,7 @@ import { sub } from 'date-fns';
 import pluralize from 'pluralize';
 
 import { getRedisClient } from '##/platform/cache/cache';
-import { sponsorTextsForSimpleX } from '##/platform/config/constants';
+import { getSponsorPhrase } from '##/platform/config/sponsors';
 import { db } from '##/platform/db/client';
 import { merits as meritsTable, posts as postsTable } from '##/platform/db/schema';
 import { createMentionRegex, isUserMentionedInPost } from '##/platform/forum/utils';
@@ -14,13 +14,9 @@ import type { SimpleX } from './main';
 
 import { LastCheckedType, NotificationType } from './db';
 
-const userNextSponsorMap = new Map();
-
-function getSponsorPhrase(contactId: number) {
-  const sponsorIndex = userNextSponsorMap.get(contactId) || 0;
-  userNextSponsorMap.set(contactId, sponsorIndex + 1);
-
-  return sponsorTextsForSimpleX[sponsorIndex % sponsorTextsForSimpleX.length];
+function sponsorFooter(contactId: number) {
+  const phrase = getSponsorPhrase('simplex', contactId);
+  return phrase ? `\n\n${phrase}` : '';
 }
 
 class Checker {
@@ -150,7 +146,7 @@ class Checker {
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
         const messageText = `💬 Mentioned by *${post.author}* in *${
           post.title
-        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
+        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
@@ -196,7 +192,7 @@ class Checker {
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
         const messageText = `👤 New reply by tracked user *${post.author}* on *${
           post.title
-        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
+        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
@@ -242,7 +238,7 @@ class Checker {
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
         const messageText = `📄 New reply by *${post.author}* on tracked topic *${
           post.title
-        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
+        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
@@ -290,7 +286,7 @@ class Checker {
         const postUrl = `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
         const messageText = `🔠 Found tracked phrase *${trackedPhrase.phrase}* by *${post.author}* in *${
           post.title
-        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${getSponsorPhrase(
+        }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
@@ -344,7 +340,7 @@ class Checker {
         const postUrl = `https://bitcointalk.org/index.php?topic=${merit.topic_id}.msg${merit.post_id}#msg${merit.post_id}`;
         const messageText = `⭐️ Received *${merit.amount}* ${pluralize('merit', merit.amount)} by *${
           merit.sender
-        }* for *${merit.post.title}* \n\n${postUrl}${getSponsorPhrase(user.contact_id)}`;
+        }* for *${merit.post.title}* \n\n${postUrl}${sponsorFooter(user.contact_id)}`;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({

@@ -53,7 +53,7 @@ const TARGETS: Target[] = [
     assets: [BULLMQ_LUA_ASSETS],
     runtimeExternals: ['simplex-chat'],
     standalone: {
-      entry: 'scripts/simplex-standalone.ts',
+      entry: 'src/apps/simplex/standalone.ts',
       assets: ['node_modules/simplex-chat/libs'],
     },
   },

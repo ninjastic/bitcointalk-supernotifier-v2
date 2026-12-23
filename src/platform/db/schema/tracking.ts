@@ -143,7 +143,14 @@ export const trackedPhrases = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
   },
-  (table) => [index('tracked_phrases_telegram_id_idx').on(table.telegram_id)],
+  (table) => [
+    index('tracked_phrases_telegram_id_idx').on(table.telegram_id),
+    // A fixed-size key also supports phrases longer than a PostgreSQL btree entry.
+    uniqueIndex('tracked_phrases_chat_phrase_unique').on(
+      table.telegram_id,
+      sql`md5(lower(btrim(${table.phrase})))`,
+    ),
+  ],
 );
 
 export const trackedUsers = pgTable(

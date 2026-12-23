@@ -13,6 +13,7 @@ docker/postgres/data/
 docker/postgres/backups/
 docker/redis/data/
 censor.json
+sponsors.json
 sync_state.json
 user-posts.*.json
 user-topics.*.json

@@ -112,6 +112,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'updated_at',
   ],
   telegram_outbox: ['job_id', 'recipe', 'payload', 'created_at'],
+  telegram_topics: ['telegram_id', 'category', 'message_thread_id'],
   topics: ['id', 'topic_id', 'post_id', 'created_at', 'updated_at', 'notification_pending'],
   topics_missing: ['id', 'verified_at'],
   tracked_boards: ['id', 'board_id', 'telegram_id', 'created_at', 'updated_at'],
@@ -145,13 +146,14 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'enable_ignore_nested_quotes',
     'enable_legacy_notifications',
     'enable_new_notifications',
+    'enable_topics',
   ],
 };
 
 describe('Drizzle schema', () => {
-  test('defines all 28 managed tables with exact column names', () => {
+  test('defines all 29 managed tables with exact column names', () => {
     const tables = Object.values(schema).filter((value) => is(value, PgTable));
-    expect(tables).toHaveLength(28);
+    expect(tables).toHaveLength(29);
 
     const byName = new Map<string, (typeof tables)[number]>(
       tables.map((table) => [getTableName(table), table]),

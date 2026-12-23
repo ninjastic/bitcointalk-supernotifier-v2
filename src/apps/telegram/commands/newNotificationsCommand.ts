@@ -1,3 +1,4 @@
+import { replyTemporarily } from '../feedback';
 import type { CommandContext } from 'grammy';
 
 import { findUserByTelegramId, updateUserByTelegramId } from '##/domain/users/users';
@@ -36,7 +37,10 @@ async function newNotificationsCommand(ctx: CommandContext<IMenuContext>): Promi
 
   const explicitMode = parseNewNotificationsMode(ctx.match);
   if (explicitMode === null) {
-    await ctx.reply('Usage: /newnotifications, /newnotifications on, or /newnotifications off');
+    await replyTemporarily(
+      ctx,
+      'Usage: /newnotifications, /newnotifications on, or /newnotifications off',
+    );
     return;
   }
 

@@ -1,6 +1,10 @@
+import type { StatelessQuestion } from '@grammyjs/stateless-question';
+import { scheduleDeletion } from '../feedback';
 import type { Menu } from '@grammyjs/menu';
 import type { Conversation } from '@grammyjs/conversations';
 import type { InlineKeyboardButton } from 'grammy/types';
+
+import escape from 'escape-html';
 
 import type IMenuContext from '../types/IMenuContext';
 
@@ -33,6 +37,7 @@ export async function replyHtmlMenuFromConversation(
   });
 
   await ctx.reply(data.html, {
+    message_thread_id: ctx.msg?.message_thread_id,
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: data.inlineKeyboard },
   });
@@ -97,7 +102,7 @@ export function mainMenuHtml(ctx: IMenuContext): string {
     ? ctx.from.username || ctx.from.first_name
     : ctx.session.username || ctx.from.username || ctx.from.first_name;
 
-  return `Hello, <b>${username}</b>.\nWhat would you like to manage?\n\nRun /help to see all available commands.`;
+  return `Hello, <b>${escape(username)}</b>.\nWhat would you like to manage?\n\nRun /help to see all available commands.`;
 }
 
 export async function replyRichMenu(ctx: IMenuContext, html: string, menu: Menu<IMenuContext>) {
@@ -114,4 +119,22 @@ export async function editRichMenu(ctx: IMenuContext, html: string, menu: Menu<I
     { html },
     { reply_markup: menu },
   );
+}
+
+export async function retryQuestion(
+  ctx: IMenuContext,
+  question: StatelessQuestion<IMenuContext>,
+  hint: string,
+) {
+  const prompt = await question.replyWithHTML(ctx, hint);
+  await scheduleDeletion(prompt.chat.id, prompt.message_id);
+}
+
+export function topicIdFromReply(ctx: IMenuContext) {
+  const id = Number(
+    ctx.message.text
+      ?.trim()
+      .match(/^(?:https?:\/\/)?(?:www\.)?bitcointalk\.org\/index\.php\?topic=(\d+)/i)?.[1],
+  );
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }

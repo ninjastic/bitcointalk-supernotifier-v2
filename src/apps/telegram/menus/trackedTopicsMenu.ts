@@ -1,9 +1,10 @@
+import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
+import { offerUndo } from '../callbacks/handle-undo';
 import { StatelessQuestion } from '@grammyjs/stateless-question';
 import { format } from 'date-fns';
 
 import {
-  addTrackedTopic,
   createTrackedTopicUser,
   deleteTrackedTopicUser,
   findPostByTrackedTopic,
@@ -15,7 +16,8 @@ import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
+import { replyTemporarily } from '../feedback';
+import { editHtml, editHtmlMenu, replyHtmlMenu, retryQuestion } from './menu-utils';
 
 export const TRACKED_TOPICS_MENU_HTML =
   '<b>Tracked Topics</b>\n\nAdd or remove topics so you get notified of new replies.\n\n<code>* Topic with whitelisted users</code>';
@@ -31,7 +33,8 @@ async function trackedTopicInfoHtml(ctx: IMenuContext) {
     topic_id: ctx.session.selectedTrackedTopicId,
   });
   const usersMessage = users.reduce(
-    (p, c, i) => (i === 0 ? `<pre>${c.username}</pre>` : `${p}, <pre>${c.username}</pre>`),
+    (p, c, i) =>
+      i === 0 ? `<pre>${escape(c.username)}</pre>` : `${p}, <pre>${escape(c.username)}</pre>`,
     '',
   );
   const formattedDate = format(new Date(post.date), 'Pp');
@@ -39,8 +42,8 @@ async function trackedTopicInfoHtml(ctx: IMenuContext) {
   return [
     '<b>Selected Topic:</b>',
     '',
-    `🏷️ <b>Title:</b> ${post.title}`,
-    `✍️ <b>Author:</b> ${post.author}`,
+    `🏷️ <b>Title:</b> ${escape(post.title)}`,
+    `✍️ <b>Author:</b> ${escape(post.author)}`,
     `🕗 <b>Date:</b> ${formattedDate}`,
     '',
     `👤 <b>Whitelisted:</b> ${users.length ? usersMessage : 'Everyone'}`,
@@ -53,8 +56,8 @@ async function trackedTopicAuthorsHtml(ctx: IMenuContext) {
   return [
     '<b>Selected Topic:</b>',
     '',
-    `🏷️ <b>Title:</b> ${post.title}`,
-    `✍️ <b>Author:</b> ${post.author}`,
+    `🏷️ <b>Title:</b> ${escape(post.title)}`,
+    `✍️ <b>Author:</b> ${escape(post.author)}`,
     `🕗 <b>Date:</b> ${formattedDate}`,
     '',
     'If you add a user to your tracked topic, you will only get notified about his posts.',
@@ -63,7 +66,7 @@ async function trackedTopicAuthorsHtml(ctx: IMenuContext) {
 
 async function trackedTopicUserInfoHtml(ctx: IMenuContext) {
   const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
-  return `🏷️ <b>Topic:</b> ${post.title}\n\n👤 <b>User:</b> ${ctx.session.selectedTrackedTopicUser}`;
+  return `🏷️ <b>Topic:</b> ${escape(post.title)}\n\n👤 <b>User:</b> ${escape(ctx.session.selectedTrackedTopicUser)}`;
 }
 
 const confirmRemoveTrackedTopicUser = new Menu<IMenuContext>('ttur')
@@ -86,7 +89,7 @@ const trackedTopicUsersInfoMenu = new Menu<IMenuContext>('ttui')
   .submenu('🗑️ Remove User', 'ttur', async (ctx) => {
     await editHtml(
       ctx,
-      `Are you sure you want to remove the user: <b>${ctx.session.selectedTrackedTopicUser}</b>?`,
+      `Are you sure you want to remove the user: <b>${escape(ctx.session.selectedTrackedTopicUser)}</b>?`,
     );
   })
   .row()
@@ -143,9 +146,19 @@ const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
 
 const confirmRemoveTrackedTopicMenu = new Menu<IMenuContext>('ttr')
   .text('Yes, do it!', async (ctx) => {
-    await removeTrackedTopic(ctx.session.selectedTrackedTopicId, String(ctx.chat.id));
+    const removed = await removeTrackedTopic(
+      ctx.session.selectedTrackedTopicId,
+      String(ctx.chat.id),
+    );
     ctx.session.selectedTrackedTopicId = null;
-    await editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
+    await Promise.all([
+      editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu),
+      offerUndo(
+        ctx,
+        { kind: 'topic', topic_id: removed.topic_id },
+        removed.post?.title ?? String(removed.topic_id),
+      ),
+    ]);
   })
   .row()
   .back('No, go back!', async (ctx) => {
@@ -169,7 +182,10 @@ const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
   .row()
   .submenu('🗑️ Remove Topic', 'ttr', async (ctx) => {
     const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
-    await editHtml(ctx, `Are you sure you want to remove the tracked topic: <b>${post.title}</b>?`);
+    await editHtml(
+      ctx,
+      `Are you sure you want to remove the tracked topic: <b>${escape(post.title)}</b>?`,
+    );
   })
   .row()
   .back('↩ Go Back', async (ctx) => {
@@ -256,10 +272,7 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     });
   })
   .text('✨ Add new', async (ctx) => {
-    await addTrackedTopicLinkQuestion.replyWithHTML(
-      ctx,
-      'What is the URL of the topic you want to track?',
-    );
+    await ctx.conversation.enter('addTracking', 'topic');
   })
   .back('↩ Go Back', async (ctx) => {
     await editHtml(ctx, '<b>Notify me about...</b>\n\nChoose what should trigger notifications.');
@@ -271,12 +284,13 @@ trackedTopicAuthorsMenu.register(trackedTopicUsersInfoMenu);
 trackedTopicUsersInfoMenu.register(confirmRemoveTrackedTopicUser);
 
 const addTrackedTopicUserQuestion = new StatelessQuestion('addUser', async (ctx: IMenuContext) => {
-  const text = ctx.msg!.text!.toLowerCase().trim();
+  const text = ctx.msg.text?.toLowerCase().trim();
 
   if (!text) {
-    await addTrackedTopicUserQuestion.replyWithHTML(
+    await retryQuestion(
       ctx,
-      'Invalid Username. What is the username of the user you want to add?',
+      addTrackedTopicUserQuestion,
+      'Send a BitcoinTalk username to continue.',
     );
     return;
   }
@@ -291,57 +305,11 @@ const addTrackedTopicUserQuestion = new StatelessQuestion('addUser', async (ctx:
     await replyHtmlMenu(ctx, await trackedTopicAuthorsHtml(ctx), trackedTopicAuthorsMenu);
   } catch (error) {
     if (error.message === 'User already exists in the specified tracked topic') {
-      await ctx.reply('You already added this user.', { reply_markup: { remove_keyboard: true } });
+      await replyTemporarily(ctx, 'You already added this user.');
       return;
     }
 
     logger.error({ telegram_id: ctx.chat.id, error }, 'Error while adding Tracked Topic User.');
-    await ctx.reply('Something went wrong...', { reply_markup: { remove_keyboard: true } });
-  }
-});
-
-const addTrackedTopicLinkQuestion = new StatelessQuestion('addTopic', async (ctx: IMenuContext) => {
-  const text = ctx.msg!.text!.trim();
-
-  if (!text.match(/bitcointalk.org\/index\.php\?topic=\d+/gi)) {
-    await addTrackedTopicLinkQuestion.replyWithHTML(
-      ctx,
-      'Invalid URL. What is the URL of the topic you want to track?',
-    );
-    return;
-  }
-
-  const statusMessage = await ctx.reply('Wait a bit while I check the link...');
-  const topicId = text.match(/topic=(\d+)/i);
-
-  if (!topicId?.[1]) {
-    await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
-    await ctx.reply('Hmm... are you sure this link is valid and from a BitcoinTalk topic?', {
-      reply_markup: { remove_keyboard: true },
-    });
-    return;
-  }
-
-  try {
-    await ctx.api.editMessageText(
-      statusMessage.chat.id,
-      statusMessage.message_id,
-      'We have added your request to the queue.\n\nThis will take a few seconds...',
-    );
-    await addTrackedTopic(Number(topicId[1]), String(ctx.msg!.chat.id));
-    await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
-    await replyHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
-  } catch (error) {
-    await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id).catch(() => {});
-
-    if (error.message === 'Topic already being tracked.') {
-      await ctx.reply('You are already tracking this topic.', {
-        reply_markup: { remove_keyboard: true },
-      });
-      return;
-    }
-
-    logger.error({ telegram_id: ctx.chat.id, error }, 'Error while adding Tracked Topic.');
     await ctx.reply('Something went wrong...', { reply_markup: { remove_keyboard: true } });
   }
 });
@@ -356,5 +324,5 @@ const searchTrackedTopicsQuestion = new StatelessQuestion(
   },
 );
 
-export { addTrackedTopicLinkQuestion, addTrackedTopicUserQuestion, searchTrackedTopicsQuestion };
+export { addTrackedTopicUserQuestion, searchTrackedTopicsQuestion };
 export default trackedTopicsMenu;

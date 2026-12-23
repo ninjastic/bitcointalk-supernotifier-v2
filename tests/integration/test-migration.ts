@@ -5,28 +5,9 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 
-const containers: string[] = [];
+import { docker, run, service, withTestServices } from './services';
 
-function docker(...args: string[]): string {
-  return execFileSync('docker', args, { encoding: 'utf8' }).trim();
-}
-
-function service(image: string, port: number, ...options: string[]): string {
-  const id = docker('run', '--rm', '-d', '-p', `127.0.0.1::${port}`, ...options, image);
-  containers.push(id);
-  const address = docker('port', id, String(port));
-  assert.match(address, /^127\.0\.0\.1:\d+$/);
-  return address.split(':')[1];
-}
-
-function run(...args: string[]) {
-  execFileSync('bun', args, { stdio: 'inherit', timeout: 60000 });
-}
-
-async function testMigration() {
-  const password = crypto.randomUUID();
-  const pgPort = service('postgres:16', 5432, '-e', `POSTGRES_PASSWORD=${password}`);
-  const redisPort = service('redis:alpine', 6379);
+async function testMigration(postgres: string) {
   const esPort = service(
     'elasticsearch:8.16.4',
     9200,
@@ -38,22 +19,7 @@ async function testMigration() {
     'ES_JAVA_OPTS=-Xms512m -Xmx512m',
   );
   const url = `http://127.0.0.1:${esPort}`;
-  Object.assign(process.env, {
-    NODE_ENV: 'test',
-    HEARTBEAT_MERITS: '',
-    HEARTBEAT_POSTS: '',
-    POSTGRES_HOST: '127.0.0.1',
-    POSTGRES_PORT: pgPort,
-    POSTGRES_USER: 'postgres',
-    POSTGRES_PASSWORD: password,
-    POSTGRES_DB: 'postgres',
-    REDIS_HOST: '127.0.0.1',
-    REDIS_PORT: redisPort,
-    REDIS_PASSWORD: '',
-    ELASTIC_SEARCH_URL: url,
-    ELASTIC_SEARCH_USER: '',
-    ELASTIC_SEARCH_PASSWORD: '',
-  });
+  process.env.ELASTIC_SEARCH_URL = url;
 
   for (let i = 0; i < 90; i++) {
     const ready = await fetch(url)
@@ -71,7 +37,7 @@ async function testMigration() {
     assert.equal(
       docker(
         'exec',
-        containers[0],
+        postgres,
         'psql',
         '-U',
         'postgres',
@@ -82,27 +48,16 @@ async function testMigration() {
     );
   }
   rejectInvalidBaseline();
-  docker('exec', containers[0], 'psql', '-U', 'postgres', '-c', 'CREATE TABLE users (id uuid)');
+  docker('exec', postgres, 'psql', '-U', 'postgres', '-c', 'CREATE TABLE users (id uuid)');
   rejectInvalidBaseline();
-  docker('exec', containers[0], 'psql', '-U', 'postgres', '-c', 'DROP TABLE users');
+  docker('exec', postgres, 'psql', '-U', 'postgres', '-c', 'DROP TABLE users');
   run('run', 'db:migrate');
 
   // Recreate the pre-Drizzle shape in a separate database with existing data.
-  docker('exec', containers[0], 'createdb', '-U', 'postgres', 'legacy');
+  docker('exec', postgres, 'createdb', '-U', 'postgres', 'legacy');
   execFileSync(
     'docker',
-    [
-      'exec',
-      '-i',
-      containers[0],
-      'psql',
-      '-U',
-      'postgres',
-      '-d',
-      'legacy',
-      '-v',
-      'ON_ERROR_STOP=1',
-    ],
+    ['exec', '-i', postgres, 'psql', '-U', 'postgres', '-d', 'legacy', '-v', 'ON_ERROR_STOP=1'],
     {
       input:
         readFileSync('drizzle/0000_baseline.sql', 'utf8') +
@@ -111,6 +66,8 @@ async function testMigration() {
       ALTER TABLE advanced_match_boards DROP COLUMN name;
       INSERT INTO users (telegram_id, alternative_usernames, enable_mentions, enable_merits)
       VALUES (42, '{}', true, false);
+      INSERT INTO tracked_phrases (telegram_id, phrase, created_at)
+      VALUES (42, 'Bitcoin', '2025-01-01'), (42, 'BITCOIN', '2025-01-02'), (42, 'Bitcoin', '2025-01-03');
       INSERT INTO boards (board_id, name) VALUES (1, 'Test');
       INSERT INTO advanced_matches (telegram_id) VALUES (42);
       INSERT INTO advanced_match_boards (advanced_match_id, board_id) SELECT id, 1 FROM advanced_matches;
@@ -122,7 +79,7 @@ async function testMigration() {
   // Existing installations may already have the original baseline hash.
   docker(
     'exec',
-    containers[0],
+    postgres,
     'psql',
     '-U',
     'postgres',
@@ -138,15 +95,23 @@ async function testMigration() {
   run('run', 'db:migrate');
 
   // Import clients only after pointing them at the disposable services.
-  const { db, pool } = await import('../src/platform/db/client.js');
-  const { cache, closeCache } = await import('../src/platform/cache/cache.js');
-  const { getElasticClient } = await import('../src/platform/elastic/client.js');
-  const { SyncTopicsPipeline } = await import('../src/apps/elastic-sync/pipelines/sync-topics.js');
+  const { db, pool } = await import('../../src/platform/db/client.js');
+  const { cache, closeCache } = await import('../../src/platform/cache/cache.js');
+  const { getElasticClient } = await import('../../src/platform/elastic/client.js');
+  const { SyncTopicsPipeline } =
+    await import('../../src/apps/elastic-sync/pipelines/sync-topics.js');
   const es = getElasticClient();
   try {
     const journal = await pool.query('SELECT created_at FROM drizzle.__drizzle_migrations');
     assert.equal(new Set(journal.rows.map((row) => row.created_at)).size, journal.rowCount);
-    assert.equal((await db.query.users.findFirst()).enable_legacy_notifications, false);
+    const phrases = await db.query.trackedPhrases.findMany();
+    assert.deepEqual(
+      phrases.map((row) => row.phrase),
+      ['Bitcoin'],
+    );
+    const existingUser = await db.query.users.findFirst();
+    assert.equal(existingUser.enable_legacy_notifications, false);
+    assert.equal(existingUser.enable_topics, false);
     const match = await db.query.advancedMatches.findFirst({ with: { boards: true } });
     assert.equal(match.boards[0].name, null);
 
@@ -169,7 +134,7 @@ async function testMigration() {
     await es.indices.refresh();
 
     const app = express();
-    app.use(require('../src/apps/api/routes').default);
+    app.use(require('../../src/apps/api/routes').default);
     const server = app.listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
@@ -201,7 +166,7 @@ async function testMigration() {
         UPDATE merits SET updated_at = now();
       `);
       const { SyncMeritsPipeline } =
-        await import('../src/apps/elastic-sync/pipelines/sync-merits.js');
+        await import('../../src/apps/elastic-sync/pipelines/sync-merits.js');
       const pipeline = new SyncMeritsPipeline(db, es);
       Object.assign(pipeline, { SYNC_BATCH_SIZE: 2 });
       await pipeline.execute(true);
@@ -220,7 +185,7 @@ async function testMigration() {
         INSERT INTO topics(topic_id,post_id) SELECT n,n FROM generate_series(91,93) n;
       `);
       const { SyncPostsPipeline } =
-        await import('../src/apps/elastic-sync/pipelines/sync-posts.js');
+        await import('../../src/apps/elastic-sync/pipelines/sync-posts.js');
       for (const sync of [new SyncPostsPipeline(db, es), new SyncTopicsPipeline(db, es)]) {
         Object.assign(sync, { SYNC_BATCH_SIZE: 2 });
         await sync.execute();
@@ -240,18 +205,13 @@ async function testMigration() {
     } finally {
       server.close();
     }
-    const { notificationRegressions } = await import('./notification-regressions.js');
-    await notificationRegressions();
   } finally {
     await Promise.all([es.close(), closeCache(), pool.end()]);
   }
 }
 
-testMigration()
+withTestServices(testMigration)
   .then(() => console.log('Migration and synchronization checks passed.'))
-  .finally(() => {
-    if (containers.length) docker('rm', '-f', ...containers);
-  })
   .catch((error) => {
     console.error(error);
     process.exit(1);

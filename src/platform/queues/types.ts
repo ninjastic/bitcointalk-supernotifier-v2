@@ -132,8 +132,12 @@ export interface RecipeMetadata {
   sendApiNotification: SendApiNotificationMetadata;
 }
 
+export interface TelegramJobMetadata extends RecipeMetadata {
+  deleteFeedback: { chatId: number; messageId: number };
+}
+
 export type JobRecipe = {
-  [K in keyof RecipeMetadata]: (job: Job<RecipeMetadata[K], unknown, K>) => Promise<void>;
+  [K in keyof TelegramJobMetadata]: (job: Job<TelegramJobMetadata[K], unknown, K>) => Promise<void>;
 };
 
 export interface NotificationResult<T extends RecipeMetadata[keyof RecipeMetadata]> {

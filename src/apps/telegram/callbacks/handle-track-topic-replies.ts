@@ -3,30 +3,65 @@ import type { Bot } from 'grammy';
 
 import { addTrackedTopic } from '##/domain/tracking/tracked-topics';
 import { cache } from '##/platform/cache/cache';
+import logger from '##/platform/logger';
+
+interface TrackingRequest {
+  telegram_id: string;
+  topic_id: number;
+}
+
+export function trackingRequestKey(chatId: string, messageId: number) {
+  return `autoTrackTopic:${chatId}:${messageId}`;
+}
 
 export function handleTrackTopicRepliesMenu(bot: Bot<IMenuContext>) {
-  return bot.callbackQuery('add-tt', async (ctx) => {
-    const statusMessage = await ctx.reply(
-      'We have added your request to the queue.\n\nThis will take a few seconds...',
-    );
+  bot.callbackQuery('tracked-tt', (ctx) =>
+    ctx.answerCallbackQuery('Manage tracked topics in /menu.'),
+  );
 
-    const data: { topic_id: number } | null = await cache.recover(
-      `autoTrackTopic:${ctx.update.callback_query.message.message_id}`,
-    );
-
-    if (data) {
-      try {
-        const trackedTopic = await addTrackedTopic(data.topic_id, String(ctx.chat.id));
-        await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
-
-        const message = `You are now tracking the topic: <b><a href="https://bitcointalk.org/index.php?topic=${trackedTopic.post.topic_id}">${trackedTopic.post.title}</a></b>`;
-        await ctx.reply(message, { parse_mode: 'HTML' });
-      } catch (error) {
-        await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
-        await ctx.reply(error.message, { parse_mode: 'HTML' });
-      }
+  bot.callbackQuery('add-tt', async (ctx) => {
+    const message = ctx.callbackQuery.message;
+    const chatId = String(ctx.chat.id);
+    let request: TrackingRequest | null;
+    try {
+      request =
+        message &&
+        ((await cache.recover<TrackingRequest>(trackingRequestKey(chatId, message.message_id))) ??
+          // Requests sent before chat-scoped keys were introduced.
+          (await cache.recover<TrackingRequest>(`autoTrackTopic:${message.message_id}`)));
+    } catch (error) {
+      logger.warn({ error, chatId }, 'Could not load tracking request');
+      await ctx.answerCallbackQuery({
+        text: 'Could not load this request. Tap again to retry.',
+        show_alert: true,
+      });
+      return;
     }
 
-    await ctx.answerCallbackQuery();
+    if (!request || String(request.telegram_id) !== chatId || !request.topic_id) {
+      await ctx.answerCallbackQuery({
+        text: 'This tracking request expired. Use /menu to add the topic by URL.',
+        show_alert: true,
+      });
+      return;
+    }
+
+    await ctx.answerCallbackQuery('Tracking topic…');
+    try {
+      await addTrackedTopic(request.topic_id, chatId);
+    } catch (error) {
+      logger.error({ error, chatId }, 'Failed to track topic');
+      await ctx.reply('Could not track this topic. Tap the tracking button to try again.');
+      return;
+    }
+
+    const tracked = { text: '✓ Tracking', callback_data: 'tracked-tt' };
+    try {
+      await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[tracked]] } });
+    } catch (error) {
+      if (/message is not modified/i.test(error.description ?? '')) return;
+      logger.warn({ error, chatId }, 'Could not update tracking button');
+      await ctx.reply(`Now tracking topic #${request.topic_id}. Manage tracked topics in /menu.`);
+    }
   });
 }

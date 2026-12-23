@@ -12,7 +12,14 @@ import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
+import { replyTemporarily } from '../feedback';
+import {
+  editHtml,
+  editHtmlMenu,
+  replyHtmlMenu,
+  retryQuestion,
+  topicIdFromReply,
+} from './menu-utils';
 
 export const IGNORED_TOPICS_MENU_HTML =
   "<b>Ignored Topics</b>\n\nAdd or remove ignored topics so you don't get notifications from them.";
@@ -99,43 +106,23 @@ ignoredTopicsMenuInfoMenu.register(confirmRemoveIgnoredTopicMenu);
 const addIgnoredTopicLinkQuestion = new StatelessQuestion(
   'addIgnoredTopic',
   async (ctx: IMenuContext) => {
-    const text = ctx.message.text.toLowerCase().trim();
-
-    if (!text.match(/bitcointalk.org\/index\.php\?topic=\d+/gi)) {
-      await addIgnoredTopicLinkQuestion.replyWithHTML(
+    const topicId = topicIdFromReply(ctx);
+    if (!topicId) {
+      await retryQuestion(
         ctx,
-        'Invalid URL. What is the URL of the topic you want to track?',
+        addIgnoredTopicLinkQuestion,
+        'Send the BitcoinTalk topic URL to ignore, for example https://bitcointalk.org/index.php?topic=123.0',
       );
       return;
     }
 
-    const statusMessage = await ctx.reply('Wait a bit while I check the link...');
-    const topicId = text.match(/topic=(\d+)/i);
-
-    if (!topicId?.[1]) {
-      await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
-      await ctx.reply('Hmm... are you sure this link is valid and from a BitcoinTalk topic?', {
-        reply_markup: { remove_keyboard: true },
-      });
-      return;
-    }
-
+    await ctx.replyWithChatAction('typing').catch(() => {});
     try {
-      await ctx.api.editMessageText(
-        statusMessage.chat.id,
-        statusMessage.message_id,
-        'We have added your request to the queue.\n\nThis will take a few seconds...',
-      );
-      await addIgnoredTopic(Number(topicId[1]), String(ctx.message.chat.id));
-      await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id);
+      await addIgnoredTopic(topicId, String(ctx.chat.id));
       await replyHtmlMenu(ctx, IGNORED_TOPICS_MENU_HTML, ignoredTopicsMenu);
     } catch (error) {
-      await ctx.api.deleteMessage(statusMessage.chat.id, statusMessage.message_id).catch(() => {});
-
       if (error.message === 'Topic already being ignored.') {
-        await ctx.reply('You are already ignoring this topic.', {
-          reply_markup: { remove_keyboard: true },
-        });
+        await replyTemporarily(ctx, 'You are already ignoring this topic.');
         return;
       }
 

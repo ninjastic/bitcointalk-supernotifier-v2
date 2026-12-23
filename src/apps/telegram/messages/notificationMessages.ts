@@ -5,7 +5,7 @@ import type { AdvancedMatchWithRelations, Merit, ModLog, Post } from '##/platfor
 import escape from 'escape-html';
 import pluralize from 'pluralize';
 
-import { getSponsorPhrase } from '##/apps/telegram/send';
+import { getSponsorPhrase } from '##/platform/config/sponsors';
 
 function postUrl(post: Pick<Post, 'topic_id' | 'post_id'>): string {
   return `https://bitcointalk.org/index.php?topic=${post.topic_id}.msg${post.post_id}#msg${post.post_id}`;
@@ -21,7 +21,8 @@ function preview(content: string, postLength: number): string {
 }
 
 function sponsorFooter(telegramId: string): string {
-  return `<footer>${getSponsorPhrase(telegramId).trim()}</footer>`;
+  const phrase = getSponsorPhrase('telegram', telegramId);
+  return phrase ? `<footer>${phrase}</footer>` : '';
 }
 
 function authorLine(author: string, url: string, title: string): string {

@@ -1,3 +1,4 @@
+import { trackingResult, type TrackingResult } from './tracking-result';
 import type { TrackedPhrase, User } from '##/platform/db/types';
 
 import { and, eq } from 'drizzle-orm';
@@ -5,6 +6,9 @@ import { and, eq } from 'drizzle-orm';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { trackedPhrases } from '##/platform/db/schema';
+
+// Ignore pre-migration caches that can still contain duplicate subscriptions.
+export const TRACKED_PHRASES_CACHE = 'trackedPhrases:v2';
 
 export type TrackedPhraseWithUser = TrackedPhrase & { user?: User | null };
 
@@ -38,16 +42,16 @@ export async function findAllTrackedPhrasesWithUsers(): Promise<TrackedPhraseWit
 }
 
 export async function getTrackedPhrases(): Promise<TrackedPhraseWithUser[]> {
-  const cached = await cache.recover<TrackedPhraseWithUser[]>('trackedPhrases');
+  const cached = await cache.recover<TrackedPhraseWithUser[]>(TRACKED_PHRASES_CACHE);
   if (cached) return cached;
 
   const rows = await findAllTrackedPhrasesWithUsers();
-  await cache.save('trackedPhrases', rows);
+  await cache.save(TRACKED_PHRASES_CACHE, rows);
   return rows;
 }
 
 export async function findTrackedPhraseById(id: string): Promise<TrackedPhrase | undefined> {
-  const cacheKey = `trackedPhrases:${id}`;
+  const cacheKey = `${TRACKED_PHRASES_CACHE}:${id}`;
   const cached = await cache.recover<TrackedPhrase>(cacheKey);
   if (cached) return cached;
 
@@ -58,7 +62,7 @@ export async function findTrackedPhraseById(id: string): Promise<TrackedPhrase |
 }
 
 export async function findTrackedPhrasesByTelegramId(telegramId: string): Promise<TrackedPhrase[]> {
-  const cacheKey = `trackedPhrases:${telegramId}`;
+  const cacheKey = `${TRACKED_PHRASES_CACHE}:${telegramId}`;
   const cached = await cache.recover<TrackedPhrase[]>(cacheKey);
   if (cached) return cached;
 
@@ -73,17 +77,18 @@ export async function createTrackedPhrase({
 }: {
   telegram_id: string;
   phrase: string;
-}): Promise<TrackedPhrase> {
-  const existing = await findTrackedPhrases({ telegram_id, phrase });
-  if (existing.length > 0) {
-    throw new Error('Tracked phrase already exists');
+}): Promise<TrackingResult<TrackedPhrase>> {
+  const [created] = await db
+    .insert(trackedPhrases)
+    .values({ telegram_id, phrase: phrase.trim() })
+    .onConflictDoNothing()
+    .returning();
+
+  if (created) {
+    await cache.invalidate(TRACKED_PHRASES_CACHE);
+    await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${telegram_id}`);
   }
-
-  const [created] = await db.insert(trackedPhrases).values({ telegram_id, phrase }).returning();
-
-  await cache.invalidate('trackedPhrases');
-  await cache.invalidate(`trackedPhrases:${telegram_id}`);
-  return created;
+  return trackingResult(created);
 }
 
 export async function removeTrackedPhrase(id: string, telegramId?: string): Promise<TrackedPhrase> {
@@ -93,7 +98,8 @@ export async function removeTrackedPhrase(id: string, telegramId?: string): Prom
   }
 
   await db.delete(trackedPhrases).where(eq(trackedPhrases.id, existing.id));
-  await cache.invalidate(`trackedPhrases:${telegramId}`);
-  await cache.invalidate('trackedPhrases');
+  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${existing.telegram_id}`);
+  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${existing.id}`);
+  await cache.invalidate(TRACKED_PHRASES_CACHE);
   return existing;
 }

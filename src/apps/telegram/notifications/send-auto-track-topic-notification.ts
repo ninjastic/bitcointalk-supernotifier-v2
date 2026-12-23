@@ -2,6 +2,7 @@ import type TelegramBot from '##/apps/telegram/bot';
 import type { TopicWithPost } from '##/domain/posts/topics';
 
 import { InlineKeyboard } from 'grammy';
+import { trackingRequestKey } from '../callbacks/handle-track-topic-replies';
 
 import { buildAutoTrackTopicNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
@@ -28,7 +29,7 @@ export async function sendAutoTrackTopicNotification({
     reply_markup: trackTopicRepliesMenu,
   });
 
-  await cache.save(`autoTrackTopic:${sentMessage.message_id}`, {
+  await cache.save(trackingRequestKey(telegramId, sentMessage.message_id), {
     telegram_id: telegramId,
     topic_id: topic.topic_id,
   });

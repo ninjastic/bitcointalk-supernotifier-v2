@@ -20,6 +20,6 @@ async function start() {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 
-  require('../src/apps/simplex/main');
+  require('./main');
 }
 void start();

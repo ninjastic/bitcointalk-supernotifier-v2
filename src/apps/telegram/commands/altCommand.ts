@@ -1,3 +1,4 @@
+import { replyTemporarily } from '../feedback';
 import type { HearsContext } from 'grammy';
 
 import { setUserAlternativeUsername } from '##/domain/users/users';
@@ -5,11 +6,11 @@ import { setUserAlternativeUsername } from '##/domain/users/users';
 import type IMenuContext from '../types/IMenuContext';
 
 async function altCommand(ctx: HearsContext<IMenuContext>): Promise<void> {
-  const value = ctx.match[1];
+  const value = ctx.match[1].trim();
   const telegram_id = ctx.msg.chat.id;
 
   if (!value) {
-    await ctx.reply('Are you sure you chose a valid username?');
+    await replyTemporarily(ctx, 'Enter a forum username. Try /alt username.');
   } else {
     await setUserAlternativeUsername(String(telegram_id), value);
 

@@ -13,7 +13,8 @@ export type UserNotificationToggle =
   | 'track_topics'
   | 'onlyDirectMentions'
   | 'ignoreNestedQuotes'
-  | 'newNotifications';
+  | 'newNotifications'
+  | 'topics';
 
 export interface FindOneUserConditions {
   user_id?: number;
@@ -191,6 +192,7 @@ export async function updateUserNotification(
   else if (type === 'onlyDirectMentions') patch.enable_only_direct_mentions = value;
   else if (type === 'ignoreNestedQuotes') patch.enable_ignore_nested_quotes = value;
   else if (type === 'newNotifications') patch.enable_new_notifications = value;
+  else if (type === 'topics') patch.enable_topics = value;
 
   const [updated] = await db
     .update(users)

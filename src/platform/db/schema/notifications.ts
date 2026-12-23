@@ -1,5 +1,16 @@
 import { sql } from 'drizzle-orm';
-import { index, jsonb, pgEnum, pgTable, timestamp, uuid, varchar } from 'drizzle-orm/pg-core';
+import {
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
 
 import { bigintString } from './columns';
 import { users } from './users';
@@ -74,4 +85,28 @@ export const telegramOutbox = pgTable(
     created_at: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('telegram_outbox_created_idx').on(table.created_at)],
+);
+
+export const telegramTopicCategories = [
+  'mentions',
+  'merits',
+  'topics',
+  'users',
+  'phrases',
+  'boards',
+] as const;
+
+export const telegramTopics = pgTable(
+  'telegram_topics',
+  {
+    telegram_id: bigintString('telegram_id')
+      .notNull()
+      .references(() => users.telegram_id, { onDelete: 'cascade' }),
+    category: varchar('category', { enum: telegramTopicCategories }).notNull(),
+    message_thread_id: integer('message_thread_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.telegram_id, table.category] }),
+    uniqueIndex('telegram_topics_thread_idx').on(table.telegram_id, table.message_thread_id),
+  ],
 );

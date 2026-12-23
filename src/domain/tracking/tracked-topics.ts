@@ -1,3 +1,4 @@
+import { trackingResult, type TrackingResult } from './tracking-result';
 import type { DeleteResult, Post, TrackedTopic, TrackedTopicUser } from '##/platform/db/types';
 
 import { and, eq, sql } from 'drizzle-orm';
@@ -73,49 +74,49 @@ export async function findAllTrackedTopicsReturningUsers(): Promise<
   return result.rows;
 }
 
+export async function ensureTrackedTopic(topicId: number): Promise<TrackedTopicWithPost> {
+  const existing = await findTrackedTopicByTopicId(topicId);
+  if (existing) return existing;
+
+  const { post: topicPost } = await addForumScraperJob('scrapeTopic', { topic_id: topicId }, true, {
+    priority: 1,
+  });
+
+  if (!topicPost || topicPost.topic_id !== topicId) {
+    throw new Error(`Could not scrape topic ${topicId}`);
+  }
+
+  await db
+    .insert(trackedTopics)
+    .values({
+      post_id: topicPost.post_id,
+      topic_id: topicPost.topic_id,
+      tracking: [],
+    })
+    .onConflictDoNothing();
+  const topic = await findTrackedTopicByTopicId(topicId);
+  if (!topic) throw new Error(`Could not store topic ${topicId}`);
+  return topic;
+}
+
 export async function addTrackedTopic(
   topicId: number,
-  telegramId?: string,
-): Promise<TrackedTopicWithPost> {
-  if (!(await findTrackedTopicByTopicId(topicId))) {
-    const { post: topicPost } = await addForumScraperJob(
-      'scrapeTopic',
-      { topic_id: topicId },
-      true,
-      {
-        priority: 1,
-      },
-    );
-
-    if (!topicPost) {
-      throw new Error(`Could not scrape topic ${topicId}`);
-    }
-
-    await db
-      .insert(trackedTopics)
-      .values({
-        post_id: topicPost.post_id,
-        topic_id: topicPost.topic_id,
-        tracking: [],
-      })
-      .onConflictDoNothing();
-  }
-
-  if (telegramId) {
-    const [updated] = await db
-      .update(trackedTopics)
-      .set({ tracking: sql`array_append(${trackedTopics.tracking}, ${telegramId}::bigint)` })
-      .where(
-        and(
-          eq(trackedTopics.topic_id, topicId),
-          sql`NOT (${telegramId}::bigint = ANY(${trackedTopics.tracking}))`,
-        ),
-      )
-      .returning({ id: trackedTopics.id });
-    if (!updated) throw new Error('Topic already being tracked.');
-    await cache.invalidate(`trackedTopics:${telegramId}`);
-  }
-  return (await findTrackedTopicByTopicId(topicId))!;
+  telegramId: string,
+): Promise<TrackingResult<TrackedTopicWithPost>> {
+  const topic = await ensureTrackedTopic(topicId);
+  const [updated] = await db
+    .update(trackedTopics)
+    .set({ tracking: sql`array_append(${trackedTopics.tracking}, ${telegramId}::bigint)` })
+    .where(
+      and(
+        eq(trackedTopics.topic_id, topicId),
+        sql`NOT (${telegramId}::bigint = ANY(${trackedTopics.tracking}))`,
+      ),
+    )
+    .returning();
+  if (!updated) return { status: 'already_tracked' };
+  await cache.invalidate(`trackedTopics:${telegramId}`);
+  return trackingResult({ ...topic, ...updated });
 }
 
 export async function removeTrackedTopic(

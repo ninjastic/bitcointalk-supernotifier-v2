@@ -1,5 +1,13 @@
-// Imported by test-migration only after configuring disposable PostgreSQL and Redis.
+// Imported by the integration runner only after configuring disposable PostgreSQL and Redis.
+import {
+  createTrackedPhrase,
+  findTrackedPhrasesByTelegramId,
+  getTrackedPhrases,
+} from '##/domain/tracking/tracked-phrases';
+import { saveTrackedUser } from '##/domain/tracking/tracked-users';
+import { batchSaveTrackedBoards, saveTrackedBoard } from '##/domain/tracking/tracked-boards';
 import assert from 'node:assert/strict';
+import { telegramTopicRegressions } from './telegram-topic-regressions';
 import {
   addIgnoredTopic,
   removeIgnoredTopic,
@@ -25,6 +33,7 @@ import { findOnePostByPostId, setPostNotified } from '##/domain/posts/posts';
 import { scrapePostVersion } from '##/domain/posts/scraper/post-scraper';
 import {
   addTrackedTopic,
+  ensureTrackedTopic,
   removeTrackedTopic,
   findTrackedTopicByTopicId,
 } from '##/domain/tracking/tracked-topics';
@@ -43,36 +52,100 @@ import { findUserByTelegramId } from '##/domain/users/users';
 import { sendApiNotification } from '##/apps/telegram/notifications/send-api-notification';
 import { sendTrackedTopicNotification } from '##/apps/telegram/notifications/send-tracked-topic-notification';
 import Checker from '##/apps/simplex/checker';
+import { handleChatMessage, handlers } from '##/apps/simplex/handlers';
 import Db from '##/apps/simplex/db';
 
 async function setupPreferences() {
-  for (const choice of ['direct', 'all', 'direct']) {
+  await pool.query(`
+    INSERT INTO posts(post_id, topic_id, title, author, author_uid, content, date, boards, notified_to)
+    VALUES (43, 13, 'Reply', 'Author', 10, 'Text', now(), '{}', '{}'),
+           (44, 13, 'Reply', 'Shared', 21, 'Text', now(), '{}', '{}'),
+           (45, 13, 'Reply', 'shared', 22, 'Text', now(), '{}', '{}'),
+           (46, 13, 'Reply', 'Guest', -1, 'Text', now(), '{}', '{}')
+  `);
+  for (const { choice, inputs, username, uid } of [
+    { choice: 'direct', inputs: ['  aUthor  '], username: 'aUthor', uid: 10 },
+    { choice: 'all', inputs: ['Shared', '22'], username: 'Shared', uid: 22 },
+    {
+      choice: 'direct',
+      inputs: ['Guest', '/start', 'Listener', '0', '22x', '222'],
+      username: 'Listener',
+      uid: 222,
+    },
+  ]) {
     const callbacks = [
-      'setup-confirm:yes',
       'setup-confirm:yes',
       'setup-mentions:yes',
       'setup-mention-type:' + choice,
       'setup-merits:no',
     ];
+    const replies: string[] = [];
     const ctx = {
-      session: { onlyDirectMentions: false },
+      session: { onlyDirectMentions: false, username: '', userId: 0 },
       chat: { id: 701 },
       from: { id: 701 },
-      reply: async () => ({ message_id: 42 }),
+      reply: async (text: string) => {
+        replies.push(text);
+        return { message_id: 42, chat: { id: 701 } };
+      },
       api: { deleteMessage: async () => {}, editMessageText: async () => {} },
     };
     const convo = {
-      form: { text: async () => 'Listener', number: async () => 222 },
+      form: { text: async () => inputs.shift() },
       external: async (fn: (ctx: unknown) => unknown) => fn(ctx),
-      waitForCallbackQuery: async () => ({ callbackQuery: { data: callbacks.shift() } }),
+      waitForCallbackQuery: async (pattern: RegExp) => {
+        const data = callbacks.shift();
+        assert.match(data, pattern);
+        return { callbackQuery: { data }, answerCallbackQuery: async () => {} };
+      },
     };
     await setupConversation(convo as never, ctx as never);
+    assert.equal(inputs.length, 0);
+    assert.equal(callbacks.length, 0);
+    assert.ok(replies.some((text) => text.includes(`action=profile;u=${uid}"`)));
+    assert.equal(ctx.session.username, username);
+    assert.equal(ctx.session.userId, uid);
     assert.equal(ctx.session.onlyDirectMentions, choice === 'direct');
-    assert.equal(
-      (await findUserByTelegramId('701'))?.enable_only_direct_mentions,
-      choice === 'direct',
-    );
+    const saved = await findUserByTelegramId('701');
+    assert.equal(saved.username, username);
+    assert.equal(saved.user_id, uid);
+    assert.equal(saved.enable_topics, false);
+    assert.equal(saved.enable_only_direct_mentions, choice === 'direct');
   }
+  await pool.query('DELETE FROM posts WHERE post_id BETWEEN 43 AND 46');
+}
+
+async function concurrentTracking() {
+  const telegram_id = '42';
+  const expected = ['already_tracked', 'created'];
+  await findTrackedPhrasesByTelegramId(telegram_id);
+  await getTrackedPhrases();
+  const phrases = await Promise.all(
+    [' Bitcoin ', 'BITCOIN'].map((phrase) => createTrackedPhrase({ telegram_id, phrase })),
+  );
+  assert.deepEqual(phrases.map((r) => r.status).toSorted(), expected);
+  const saved = await findTrackedPhrasesByTelegramId(telegram_id);
+  assert.equal(saved.length, 1);
+  assert.ok(['Bitcoin', 'BITCOIN'].includes(saved[0].phrase));
+  assert.ok((await getTrackedPhrases()).some((row) => row.id === saved[0].id));
+  assert.equal(
+    (await createTrackedPhrase({ telegram_id: '701', phrase: 'bitcoin' })).status,
+    'created',
+  );
+  const users = await Promise.all(
+    ['Sam', 'sam'].map((username) => saveTrackedUser({ telegram_id, username, only_topics: true })),
+  );
+  assert.deepEqual(users.map((r) => r.status).toSorted(), expected);
+  const parent = { telegram_id, board_id: 1 };
+  const boards = await Promise.all([saveTrackedBoard(parent), saveTrackedBoard(parent)]);
+  assert.deepEqual(boards.map((r) => r.status).toSorted(), expected);
+  await pool.query("INSERT INTO boards (board_id, name) VALUES (12345, 'Child')");
+  const batch = await batchSaveTrackedBoards([parent, { telegram_id, board_id: 12345 }]);
+  assert.equal(batch.status, 'created');
+  assert.deepEqual(
+    batch.item.map((row) => row.board_id),
+    [12345],
+  );
 }
 
 async function subscriptions() {
@@ -84,9 +157,11 @@ async function subscriptions() {
   );
   try {
     await worker.waitUntilReady();
-    await addTrackedTopic(13);
-    await Promise.all(ids.map((id) => addTrackedTopic(13, id)));
-    await assert.rejects(addTrackedTopic(13, ids[0]), /already/);
+    await ensureTrackedTopic(13);
+    const results = await Promise.all([...ids, ids[0]].map((id) => addTrackedTopic(13, id)));
+    assert.equal(results.filter((r) => r.status === 'created').length, ids.length);
+    assert.equal(results.filter((r) => r.status === 'already_tracked').length, 1);
+    assert.equal((await addTrackedTopic(13, ids[0])).status, 'already_tracked');
     assert.deepEqual((await findTrackedTopicByTopicId(13))!.tracking.toSorted(), ids);
     await Promise.all(ids.slice(3).map((id) => removeTrackedTopic(13, id)));
     assert.deepEqual((await findTrackedTopicByTopicId(13))!.tracking.toSorted(), ids.slice(0, 3));
@@ -317,14 +392,34 @@ async function simplex() {
   const sqlite = new Db(':memory:');
   try {
     await sqlite.ready;
-    await sqlite.createUser({
-      contact_id: 12,
-      forum_username: 'SimpleUser',
-      forum_user_uid: 401,
-      only_direct: false,
-      enable_mentions: true,
-      enable_merits: true,
+    const contact = { contactId: 12 };
+    const bot = {
+      db: sqlite,
+      connectedUsers: new Set<number>(),
+      addConnectedUser: async () => {},
+      sendMessage: async () => {},
+    };
+    const send = (text: string) =>
+      handleChatMessage(
+        { chatInfo: { type: 'direct', contact } } as never,
+        { type: 'text', text },
+        bot as never,
+      );
+    await handlers.contactConnected({ contact }, bot as never);
+    await send(' author ');
+    assert.deepEqual((await sqlite.getConversation(12)).data, {
+      step: 'confirm-setup',
+      forum_username: 'author',
+      forum_user_uid: 10,
     });
+    await send('RESET');
+    await send('SimpleUser');
+    await send('401.2');
+    assert.equal((await sqlite.getConversation(12)).data.step, 'waiting-for-forum-uid');
+    await send('401');
+    await send('OK');
+    assert.equal((await sqlite.getUser(12)).forum_user_uid, 401);
+    assert.equal(await sqlite.getConversation(12), undefined);
     const messages: string[] = [];
     const checker = new Checker({
       db: sqlite,
@@ -357,12 +452,14 @@ async function simplex() {
 
 export async function notificationRegressions() {
   try {
+    await telegramTopicRegressions();
     await setupPreferences();
     await subscriptions();
     await scraping();
     await checkRecipients();
     await delivery();
     await simplex();
+    await concurrentTracking();
   } finally {
     await Promise.all([
       getForumScraperQueue().close(),

@@ -1,3 +1,4 @@
+import { temporaryHint } from '../feedback';
 import type { Conversation } from '@grammyjs/conversations';
 import type { BoardSummary } from '##/domain/posts/boards';
 import type { IgnoredBoardInput } from '##/domain/tracking/ignored-boards';
@@ -58,7 +59,7 @@ async function askForPrompt(
   }
 
   if (text.startsWith('https://bitcointalk.org/index.php?board=')) {
-    boardId = Number(text.match(/board=(\d+)/)[1]);
+    boardId = Number(text.match(/board=(\d+)/)?.[1]);
   } else if (!Number.isNaN(Number(text))) {
     boardId = Number(text);
   }
@@ -67,7 +68,10 @@ async function askForPrompt(
   const inputBoard = boards.find((_board) => _board.board_id === boardId);
 
   if (!inputBoard) {
-    await ctx.reply("I couldn't find a board with this ID. Let's try again?");
+    await temporaryHint(
+      conversation,
+      'Board not found. Send a numeric board ID or a BitcoinTalk board URL.',
+    );
     await conversation.skip();
   }
 
@@ -132,7 +136,7 @@ async function addIgnoredBoardConversation(
   );
 
   if (!insertedIgnoredBoards.length) {
-    await ctx.reply('You were already ignoring these boards.');
+    await temporaryHint(conversation, 'You already ignore these boards.');
   }
 
   await replyHtmlMenuFromConversation(

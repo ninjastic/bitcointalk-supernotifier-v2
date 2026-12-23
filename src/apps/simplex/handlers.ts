@@ -1,10 +1,19 @@
 import type { CEvt, T } from '@simplex-chat/types';
 
+import { findForumUid, parseForumUid } from '##/domain/users/forum-account';
 import logger from '##/platform/logger';
 
 import type { SimpleX } from './main';
 
 type Handlers = Record<string, (r: any, simpleX: SimpleX) => Promise<void>>;
+
+function uidPrompt(username: string) {
+  return `I couldn't automatically find your account *${username}*.\nWhat's your BitcoinTalk UID?\n\nSend *RESET* to try another username.`;
+}
+
+function setupConfirmation(username: string, uid: number) {
+  return `Is this your BitcoinTalk account?\n\nUsername: *${username}*\nForum UID: *${uid}*\n\n*OK* to confirm\n*RESET* to start again`;
+}
 
 export async function handleChatMessage(
   chatItem: T.AChatItem,
@@ -34,37 +43,54 @@ export async function handleChatMessage(
   const conversation = await simpleX.db.getConversation(contactId);
 
   if (conversation?.data.step) {
+    if (
+      conversation.data.step !== 'waiting-for-username' &&
+      text.trim().toLowerCase() === 'reset'
+    ) {
+      await simpleX.db.updateConversation(contactId, {
+        step: 'waiting-for-username',
+        forum_username: null,
+        forum_user_uid: null,
+      });
+      await simpleX.sendMessage(contactId, "Let's try again... What is your BitcoinTalk username?");
+      return;
+    }
+
     switch (conversation.data.step) {
       case 'waiting-for-username': {
+        const username = text.trim();
+        if (!username || username.startsWith('/')) {
+          await simpleX.sendMessage(contactId, 'What is your BitcoinTalk username?');
+          return;
+        }
+
+        const uid = await findForumUid(username);
         await simpleX.db.updateConversation(contactId, {
-          step: 'waiting-for-forum-uid',
-          forum_username: text,
-          forum_user_uid: conversation.data.forum_user_uid,
+          step: uid === null ? 'waiting-for-forum-uid' : 'confirm-setup',
+          forum_username: username,
+          forum_user_uid: uid,
         });
-        await simpleX.sendMessage(contactId, `Hi, *${text}*! And what's your forum UID?`);
+        await simpleX.sendMessage(
+          contactId,
+          uid === null ? uidPrompt(username) : setupConfirmation(username, uid),
+        );
         return;
       }
 
       case 'waiting-for-forum-uid': {
-        const forumUserUid = Number(text);
-        if (Number.isNaN(forumUserUid)) {
-          await simpleX.sendMessage(
-            contactId,
-            `That doesn't seem to be a valid forum UID. Let's try again... What's your forum UID?`,
-          );
+        const uid = parseForumUid(text);
+        if (uid === null) {
+          await simpleX.sendMessage(contactId, 'Please enter your numeric BitcoinTalk UID.');
           return;
         }
 
+        const username = conversation.data.forum_username;
         await simpleX.db.updateConversation(contactId, {
           step: 'confirm-setup',
-          forum_username: conversation.data.forum_username,
-          forum_user_uid: forumUserUid,
+          forum_username: username,
+          forum_user_uid: uid,
         });
-
-        await simpleX.sendMessage(
-          contactId,
-          `Great!\n\nUsername is *${conversation.data.forum_username}*\nForum UID is *${forumUserUid}*\n\n*OK* to confirm\n*RESET* to start again`,
-        );
+        await simpleX.sendMessage(contactId, setupConfirmation(username, uid));
         return;
       }
 
@@ -90,19 +116,6 @@ export async function handleChatMessage(
           );
 
           logger.info({ contactId }, 'New contact configured');
-        }
-
-        if (text.toLowerCase() === 'reset') {
-          await simpleX.db.updateConversation(contactId, {
-            step: 'waiting-for-username',
-            forum_username: null,
-            forum_user_uid: null,
-          });
-
-          await simpleX.sendMessage(
-            contactId,
-            "Let's try again... What is your BitcoinTalk username?",
-          );
         }
 
         return;
@@ -489,16 +502,13 @@ export const handlers: Handlers = {
         break;
       }
       case 'waiting-for-forum-uid': {
-        await simpleX.sendMessage(
-          contactId,
-          `Hi, *${conversation.data.forum_username}*! And what's your forum UID?`,
-        );
+        await simpleX.sendMessage(contactId, uidPrompt(conversation.data.forum_username));
         break;
       }
       case 'confirm-setup': {
         await simpleX.sendMessage(
           contactId,
-          `Great!\n\nUsername is *${conversation.data.forum_username}*\nForum UID is *${conversation.data.forum_user_uid}*\n\n*OK* to confirm\n*RESET* to start again`,
+          setupConfirmation(conversation.data.forum_username, conversation.data.forum_user_uid),
         );
         break;
       }

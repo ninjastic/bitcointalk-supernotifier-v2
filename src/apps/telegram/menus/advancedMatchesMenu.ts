@@ -1,4 +1,5 @@
 import { Menu } from '@grammyjs/menu';
+import { offerUndo } from '../callbacks/handle-undo';
 import escape from 'escape-html';
 
 import type { AdvancedMatchWithRelations } from '##/platform/db/types';
@@ -238,11 +239,29 @@ export const confirmRemoveAdvancedMatchMenu = new Menu<IMenuContext>('amr')
       return;
     }
 
-    await removeAdvancedMatch(matchId, String(ctx.chat.id));
+    const removed = await removeAdvancedMatch(matchId, String(ctx.chat.id));
 
     ctx.session.advancedMatchCurrentMatchId = null;
     ctx.session.advancedMatchListPage = 0;
-    await showList(ctx);
+    await Promise.all([
+      showList(ctx),
+      offerUndo(
+        ctx,
+        {
+          kind: 'rule',
+          rule: {
+            name: removed.name,
+            title_regex: removed.title_regex,
+            content_regex: removed.content_regex,
+            only_topics: removed.only_topics,
+            authors: removed.authors.map((a) => a.author),
+            board_ids: removed.boards.map((b) => b.board_id),
+            topic_ids: removed.topics.map((t) => t.topic_id),
+          },
+        },
+        removed.name,
+      ),
+    ]);
   })
   .row()
   .back('No, go back!', async (ctx) => {

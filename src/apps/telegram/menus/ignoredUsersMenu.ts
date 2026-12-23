@@ -10,7 +10,8 @@ import logger from '##/platform/logger';
 
 import type IMenuContext from '../types/IMenuContext';
 
-import { editHtml, editHtmlMenu, replyHtmlMenu } from './menu-utils';
+import { replyTemporarily } from '../feedback';
+import { editHtml, editHtmlMenu, replyHtmlMenu, retryQuestion } from './menu-utils';
 
 export const IGNORED_USERS_MENU_HTML =
   "<b>Ignored Users</b>\n\nAdd or remove ignored users so you don't get notifications from them.";
@@ -104,13 +105,10 @@ ignoredUsersMenuInfoMenu.register(confirmRemoveIgnoredUserMenu);
 const addIgnoredUserQuestion = new StatelessQuestion(
   'addIgnoredUser',
   async (ctx: IMenuContext) => {
-    const text = ctx.msg.text.toLowerCase().trim();
+    const text = ctx.msg.text?.toLowerCase().trim();
 
     if (!text) {
-      await addIgnoredUserQuestion.replyWithHTML(
-        ctx,
-        'Invalid Username. What is the username of the user you want to ignore?',
-      );
+      await retryQuestion(ctx, addIgnoredUserQuestion, 'Send a BitcoinTalk username to continue.');
       return;
     }
 
@@ -119,9 +117,7 @@ const addIgnoredUserQuestion = new StatelessQuestion(
       await replyHtmlMenu(ctx, IGNORED_USERS_MENU_HTML, ignoredUsersMenu);
     } catch (error) {
       if (error.message === 'User already being ignored.') {
-        await ctx.reply('You are already ignoring this user.', {
-          reply_markup: { remove_keyboard: true },
-        });
+        await replyTemporarily(ctx, 'You are already ignoring this user.');
         return;
       }
 

@@ -37,6 +37,7 @@ export const users = pgTable(
     enable_ignore_nested_quotes: boolean('enable_ignore_nested_quotes').default(false).notNull(),
     enable_legacy_notifications: boolean('enable_legacy_notifications').default(false).notNull(),
     enable_new_notifications: boolean('enable_new_notifications').default(false).notNull(),
+    enable_topics: boolean('enable_topics').default(false).notNull(),
   },
   (table) => [uniqueIndex('uq_telegram_id').on(table.telegram_id)],
 );

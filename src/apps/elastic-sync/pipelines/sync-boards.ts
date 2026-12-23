@@ -1,7 +1,6 @@
 import type { Client } from '@elastic/elasticsearch';
 import type { Database } from '##/platform/db/client';
 
-import { OllamaEmbeddings } from '@langchain/ollama';
 import { asc, sql } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
@@ -21,7 +20,6 @@ interface BoardSyncRow {
 
 export class SyncBoardsPipeline {
   private readonly logger = baseLogger.child({ pipeline: 'syncBoardsPipeline' });
-  private embeddings = new OllamaEmbeddings({ model: 'nomic-embed-text' });
   private readonly INDEX_NAME = 'boards_v2';
   private readonly INDEX_TEMPLATE_NAME = 'boards_v2_template';
 
@@ -50,7 +48,6 @@ export class SyncBoardsPipeline {
           properties: {
             board_id: { type: 'integer' },
             name: { type: 'keyword' },
-            embeddings: { type: 'dense_vector' },
             parent_id: { type: 'integer' },
           },
         },
@@ -80,15 +77,12 @@ export class SyncBoardsPipeline {
   }
 
   private async batchProcessBoard(rows: BoardSyncRow[]): Promise<void> {
-    const embeddingsArray = await this.embeddings.embedDocuments(rows.map((board) => board.name));
-
-    const esBulkContent = rows.flatMap((board, i) => [
+    const esBulkContent = rows.flatMap((board) => [
       { index: { _index: this.INDEX_NAME, _id: board.board_id.toString() } },
       {
         board_id: board.board_id,
         name: board.name,
         parent_id: board.parent_id,
-        embeddings: embeddingsArray[i],
       },
     ]);
 

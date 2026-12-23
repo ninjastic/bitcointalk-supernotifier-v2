@@ -1,3 +1,4 @@
+import { temporaryHint } from '../feedback';
 import type { Conversation } from '@grammyjs/conversations';
 import { eq } from 'drizzle-orm';
 import { InlineKeyboard } from 'grammy';
@@ -255,12 +256,12 @@ async function saveDraft(
   const draft = await getDraftFromSession(conversation);
 
   if (!draft.name || !draft.name.trim()) {
-    await ctx.reply('A name is required before saving.');
+    await temporaryHint(conversation, 'Select Name and enter a name before saving.');
     return false;
   }
 
   if (!hasAnyFilter(draft)) {
-    await ctx.reply('Add at least one filter before saving.');
+    await temporaryHint(conversation, 'Add at least one filter before saving.');
     return false;
   }
 
@@ -292,7 +293,7 @@ async function saveDraft(
   });
 
   if (!result.ok) {
-    await ctx.reply(result.message);
+    await temporaryHint(conversation, result.message);
     return false;
   }
 
@@ -652,9 +653,7 @@ async function addAdvancedMatchConversation(
         break;
       }
 
-      await ctx.reply('Name cannot be empty. Send a name for this rule.', {
-        reply_markup: cancelKb,
-      });
+      await temporaryHint(conversation, 'Name cannot be empty. Send a name for this rule.');
     }
 
     draft = await getDraftFromSession(conversation);

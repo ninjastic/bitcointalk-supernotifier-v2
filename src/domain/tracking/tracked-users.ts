@@ -1,3 +1,4 @@
+import { trackingResult, type TrackingResult } from './tracking-result';
 import type { DeleteResult, TrackedUser, User } from '##/platform/db/types';
 
 import { and, eq } from 'drizzle-orm';
@@ -13,16 +14,19 @@ export interface TrackedUserInput {
   only_topics?: boolean;
 }
 
-export async function saveTrackedUser(data: TrackedUserInput): Promise<TrackedUser> {
+export async function saveTrackedUser(
+  data: TrackedUserInput,
+): Promise<TrackingResult<TrackedUser>> {
   const [created] = await db
     .insert(trackedUsers)
     .values({
       telegram_id: data.telegram_id,
-      username: data.username,
+      username: data.username.trim().toLowerCase(),
       only_topics: data.only_topics ?? false,
     })
+    .onConflictDoNothing()
     .returning();
-  return created;
+  return trackingResult(created);
 }
 
 export async function updateTrackedUserOnlyTopics(
@@ -89,10 +93,10 @@ export async function findTrackedUsersByTelegramId(
 export async function deleteTrackedUser(
   telegramId: string,
   username: string,
-): Promise<DeleteResult> {
+): Promise<DeleteResult & { removed?: TrackedUser }> {
   const deleted = await db
     .delete(trackedUsers)
     .where(and(eq(trackedUsers.telegram_id, telegramId), eq(trackedUsers.username, username)))
-    .returning({ id: trackedUsers.id });
-  return { affected: deleted.length };
+    .returning();
+  return { affected: deleted.length, removed: deleted[0] };
 }

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { deleteFeedback } from './feedback';
 import type { Job } from 'bullmq';
 
 import TelegramBot, { setTelegramBot } from '##/apps/telegram/bot';
@@ -29,6 +30,9 @@ async function main() {
   setTelegramBot(bot);
 
   const jobRecipes: JobRecipe = {
+    deleteFeedback: async ({ data }) => {
+      await deleteFeedback(bot.instance.api, data.chatId, data.messageId);
+    },
     sendMentionNotification: async (job) => {
       const { user, post, history, mentionType } = job.data;
       await sendMentionNotification({ bot, job, user, post, history, mentionType });

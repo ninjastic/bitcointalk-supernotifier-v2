@@ -3,7 +3,7 @@ import type { Api, Context, RawApi } from 'grammy';
 
 import { conversations, createConversation } from '@grammyjs/conversations';
 import { hydrate } from '@grammyjs/hydrate';
-import { run } from '@grammyjs/runner';
+import { run, sequentialize } from '@grammyjs/runner';
 import { RedisAdapter } from '@grammyjs/storage-redis';
 import hardresetCommand, {
   hardResetConfirmInlineMenu,
@@ -38,17 +38,15 @@ import addIgnoredBoardConversation, {
   confirmAddIgnoredBoardInlineMenu,
 } from './conversations/addIgnoredBoardConversation';
 import addAdvancedMatchConversation from './conversations/addAdvancedMatchConversation';
-import addTrackedBoardConversation, {
-  cancelAddTrackedBoardPromptInlineMenu,
-  confirmAddTrackedBoardInlineMenu,
-} from './conversations/addTrackedBoardConversation';
-import addTrackedUserConversation, {
-  cancelAddTrackedUserPromptInlineMenu,
-  confirmAddTrackedUserInlineMenu,
-} from './conversations/addTrackedUserConversation';
+import {
+  addTrackingConversation,
+  expiredTrackingButton,
+  trackingButtonPattern,
+} from './conversations/addTrackingConversation';
 import { setupConversation, uidHelpInlineMenu } from './conversations/setupConversation';
 import { setupQuestionMiddlewares } from './menus';
 import { mainMenu } from './menus/mainMenu';
+import { handleUndo } from './callbacks/handle-undo';
 import { handleAlertConfirmation } from './callbacks/handle-alert-confirmation';
 import { handleTrackTopicRepliesMenu } from './callbacks/handle-track-topic-replies';
 
@@ -112,6 +110,8 @@ class TelegramBot {
 
   middlewares(): void {
     const redis = getRedisConfig();
+    // Serialize read/modify/write cycles for the chat's Redis session and conversation.
+    this.instance.use(sequentialize((ctx) => ctx.chat?.id.toString()));
     this.instance.use(
       session({
         getSessionKey(ctx: Context): string | undefined {
@@ -171,6 +171,8 @@ class TelegramBot {
     });
 
     handleAlertConfirmation(this.instance);
+    handleTrackTopicRepliesMenu(this.instance);
+    handleUndo(this.instance);
   }
 
   commands(): void {
@@ -233,17 +235,13 @@ class TelegramBot {
   }
 
   inlineMenus(): void {
+    this.instance.callbackQuery(trackingButtonPattern, expiredTrackingButton);
     this.instance.use(
       uidHelpInlineMenu,
-      confirmAddTrackedBoardInlineMenu,
-      cancelAddTrackedBoardPromptInlineMenu,
-      confirmAddTrackedUserInlineMenu,
-      cancelAddTrackedUserPromptInlineMenu,
       confirmAddIgnoredBoardInlineMenu,
       cancelAddIgnoredBoardPromptInlineMenu,
       hardResetConfirmInlineMenu,
     );
-    handleTrackTopicRepliesMenu(this.instance);
   }
 
   conversations(): void {
@@ -263,22 +261,17 @@ class TelegramBot {
       }),
     );
     this.instance.use(
+      async (ctx, next) => {
+        // Retire saved conversations with the old, incompatible replay format.
+        await ctx.conversation.exit('addTrackedBoard');
+        await ctx.conversation.exit('addTrackedUser');
+        await next();
+      },
       createConversation(setupConversation, {
         id: 'setup',
         plugins: [hydrate(), uidHelpInlineMenu],
       }),
-      createConversation(addTrackedBoardConversation, {
-        id: 'addTrackedBoard',
-        plugins: [
-          hydrate(),
-          cancelAddTrackedBoardPromptInlineMenu,
-          confirmAddTrackedBoardInlineMenu,
-        ],
-      }),
-      createConversation(addTrackedUserConversation, {
-        id: 'addTrackedUser',
-        plugins: [hydrate(), cancelAddTrackedUserPromptInlineMenu, confirmAddTrackedUserInlineMenu],
-      }),
+      createConversation(addTrackingConversation, { id: 'addTracking' }),
       createConversation(addIgnoredBoardConversation, {
         id: 'addIgnoredBoard',
         plugins: [

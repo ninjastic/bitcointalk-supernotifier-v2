@@ -3,6 +3,7 @@ import type { CommandContext } from 'grammy';
 import { Menu } from '@grammyjs/menu';
 import { sql } from 'drizzle-orm';
 
+import { TRACKED_PHRASES_CACHE } from '##/domain/tracking/tracked-phrases';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import logger from '##/platform/logger';
@@ -28,6 +29,7 @@ export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
       const matches = await tx.execute<{ id: string }>(
         sql`DELETE FROM advanced_matches WHERE telegram_id = ${telegramId} RETURNING id`,
       );
+      await tx.execute(sql`DELETE FROM telegram_topics WHERE telegram_id = ${telegramId}`);
       await tx.execute(sql`DELETE FROM notification_apikeys WHERE telegram_id = ${telegramId}`);
       await tx.execute(sql`DELETE FROM notifications WHERE telegram_id = ${telegramId}`);
       for (const table of ['posts', 'posts_history', 'merits', 'modlog']) {
@@ -63,6 +65,7 @@ export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
           alternative_usernames = '{}',
           language = 'en',
           user_id = NULL,
+          enable_topics = FALSE,
           enable_mentions = FALSE,
           enable_merits = FALSE,
           enable_modlogs = FALSE,
@@ -80,7 +83,7 @@ export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
     ctx.session = initialSession();
     const subscriptions = [
       'advancedMatches',
-      'trackedPhrases',
+      TRACKED_PHRASES_CACHE,
       'trackedTopics',
       'ignoredTopics',
       'ignoredUsers',
@@ -90,6 +93,8 @@ export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
       cache.invalidate(`meritCount:${telegramId}`),
       cache.invalidate(`${telegramId}:minTrackedBoardAuthorPostCount`),
       cache.invalidate(`${telegramId}:postLength`),
+      cache.invalidateByPrefix(`telegramUndo:${telegramId}:*`),
+      cache.invalidateByPrefix(`autoTrackTopic:${telegramId}:*`),
       cache.invalidateByPrefix(`trackedTopics:${telegramId}:*`),
       ...subscriptions.flatMap((key) => [
         cache.invalidate(key),
@@ -98,8 +103,8 @@ export const hardResetConfirmInlineMenu = new Menu<IMenuContext>('hr')
       ...deletedMatches.map(({ id }) => cache.invalidate(`advancedMatches:id:${id}`)),
     ]);
 
-    await ctx.deleteMessage();
-    await ctx.reply('Done, you can start over running the command /start');
+    await ctx.deleteMessage().catch(() => {});
+    await ctx.reply('Your account data has been cleared. Send /start to set up the bot again.');
   })
   .row()
   .text("No, I don't want", (ctx) => ctx.deleteMessage());

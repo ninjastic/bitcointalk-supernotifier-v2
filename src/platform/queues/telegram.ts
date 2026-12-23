@@ -2,29 +2,34 @@ import { Queue, QueueEvents } from 'bullmq';
 
 import { getRedisConfig } from '##/platform/cache/cache';
 
-import type { RecipeMetadata, RecipeNames } from './types';
+import type { RecipeMetadata, RecipeNames, TelegramJobMetadata } from './types';
 
 export const TELEGRAM_QUEUE_NAME = 'TelegramQueue';
 
-export type TelegramQueue = Queue<RecipeMetadata[RecipeNames], unknown, RecipeNames>;
+export type TelegramQueue = Queue<
+  TelegramJobMetadata[keyof TelegramJobMetadata],
+  unknown,
+  keyof TelegramJobMetadata
+>;
 
 let telegramQueueInstance: TelegramQueue | undefined;
 let telegramQueueEventsInstance: QueueEvents | undefined;
 
 export function getTelegramQueue(): TelegramQueue {
   if (!telegramQueueInstance) {
-    telegramQueueInstance = new Queue<RecipeMetadata[RecipeNames], unknown, RecipeNames>(
-      TELEGRAM_QUEUE_NAME,
-      {
-        connection: { ...getRedisConfig(), connectionName: 'TelegramQueue' },
-        defaultJobOptions: {
-          attempts: 5,
-          backoff: { type: 'telegram' },
-          removeOnComplete: { age: 86400, count: 50000 },
-          removeOnFail: { age: 604800, count: 10000 },
-        },
+    telegramQueueInstance = new Queue<
+      TelegramJobMetadata[keyof TelegramJobMetadata],
+      unknown,
+      keyof TelegramJobMetadata
+    >(TELEGRAM_QUEUE_NAME, {
+      connection: { ...getRedisConfig(), connectionName: 'TelegramQueue' },
+      defaultJobOptions: {
+        attempts: 5,
+        backoff: { type: 'telegram' },
+        removeOnComplete: { age: 86400, count: 50000 },
+        removeOnFail: { age: 604800, count: 10000 },
       },
-    );
+    });
   }
   return telegramQueueInstance;
 }

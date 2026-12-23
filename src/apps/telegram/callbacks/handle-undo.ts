@@ -1,0 +1,84 @@
+import { type Bot, InlineKeyboard } from 'grammy';
+import {
+  createAdvancedMatch,
+  type CreateAdvancedMatchInput,
+} from '##/domain/tracking/advanced-matches';
+import { saveTrackedBoard } from '##/domain/tracking/tracked-boards';
+import { createTrackedPhrase } from '##/domain/tracking/tracked-phrases';
+import { addTrackedTopic } from '##/domain/tracking/tracked-topics';
+import { saveTrackedUser } from '##/domain/tracking/tracked-users';
+import { cache, getRedisClient } from '##/platform/cache/cache';
+import logger from '##/platform/logger';
+import { FEEDBACK_SECONDS, replyTemporarily } from '../feedback';
+import type IMenuContext from '../types/IMenuContext';
+
+type Subscription =
+  | { kind: 'topic'; topic_id: number }
+  | { kind: 'board'; board_id: number }
+  | { kind: 'user'; username: string; only_topics: boolean }
+  | { kind: 'phrase'; phrase: string }
+  | { kind: 'rule'; rule: Omit<CreateAdvancedMatchInput, 'telegram_id'> };
+
+function undoKey(ctx: IMenuContext, token: string) {
+  return `telegramUndo:${ctx.chat.id}:${ctx.from.id}:${token}`;
+}
+
+export async function offerUndo(ctx: IMenuContext, subscription: Subscription, label: string) {
+  const token = crypto.randomUUID();
+  await cache.save(undoKey(ctx, token), subscription, 'EX', FEEDBACK_SECONDS);
+  await replyTemporarily(
+    ctx,
+    `Removed ${subscription.kind} “${label.slice(0, 100)}”.`,
+    new InlineKeyboard().text(`Undo (${FEEDBACK_SECONDS}s)`, `undo:${token}`),
+  );
+}
+
+async function restore(telegram_id: string, subscription: Subscription) {
+  switch (subscription.kind) {
+    case 'topic':
+      return addTrackedTopic(subscription.topic_id, telegram_id);
+    case 'board':
+      return saveTrackedBoard({ telegram_id, board_id: subscription.board_id });
+    case 'user':
+      return saveTrackedUser({
+        telegram_id,
+        username: subscription.username,
+        only_topics: subscription.only_topics,
+      });
+    case 'phrase':
+      return createTrackedPhrase({ telegram_id, phrase: subscription.phrase });
+    case 'rule':
+      return createAdvancedMatch({ ...subscription.rule, telegram_id });
+  }
+}
+
+export function handleUndo(bot: Bot<IMenuContext>) {
+  bot.callbackQuery(/^undo:([a-f0-9-]{36})$/, async (ctx) => {
+    // Claim once, even when two taps arrive concurrently.
+    const data = await getRedisClient().getdel(undoKey(ctx, ctx.match[1]));
+    if (!data) {
+      await ctx.answerCallbackQuery({
+        text: 'Undo is no longer available for you.',
+        show_alert: true,
+      });
+      return;
+    }
+
+    let feedback = 'Subscription restored. Reopen /menu to see it.';
+    try {
+      const result = await restore(String(ctx.chat.id), JSON.parse(data));
+      if ('status' in result && result.status === 'already_tracked') {
+        feedback = 'Already tracking this item. Your current settings were kept.';
+      }
+    } catch (error) {
+      logger.warn({ error, chatId: ctx.chat.id }, 'Could not restore subscription');
+      await ctx.answerCallbackQuery({
+        text: 'Could not restore this subscription. Check /menu to add it again.',
+        show_alert: true,
+      });
+      return;
+    }
+    await ctx.answerCallbackQuery(feedback);
+    await ctx.deleteMessage().catch(() => {});
+  });
+}

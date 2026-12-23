@@ -1,6 +1,7 @@
 import { Menu } from '@grammyjs/menu';
 
-import { updateUserNotification } from '##/domain/users/users';
+import { topicsAvailableFor } from '##/domain/notifications/telegram-topics';
+import { findUserByTelegramId, updateUserNotification } from '##/domain/users/users';
 
 import type IMenuContext from '../types/IMenuContext';
 
@@ -22,12 +23,14 @@ type NotificationField =
   | 'newNotifications';
 
 async function toggleNotification(ctx: IMenuContext, field: NotificationField) {
-  ctx.session[field] = !ctx.session[field];
-  await updateUserNotification(String(ctx.chat.id), field, ctx.session[field]);
+  const enabled = !ctx.session[field];
+  await updateUserNotification(String(ctx.chat.id), field, enabled);
+  ctx.session[field] = enabled;
   ctx.menu.update();
+  await ctx.answerCallbackQuery(enabled ? 'Enabled' : 'Disabled');
 }
 
-const notificationsMenu = new Menu<IMenuContext>('ntm')
+const notificationsMenu = new Menu<IMenuContext>('ntm', { autoAnswer: false })
   .text(
     (ctx) => (ctx.session.mentions ? '✅ Mentions Enabled ' : '🚫 Mentions Disabled'),
     (ctx) => toggleNotification(ctx, 'mentions'),
@@ -67,11 +70,29 @@ const notificationsMenu = new Menu<IMenuContext>('ntm')
     (ctx) => toggleNotification(ctx, 'ignoreNestedQuotes'),
   )
   .row()
+  .dynamic(async (ctx, range) => {
+    const chatId = String(ctx.chat.id);
+    if (ctx.chat.type !== 'private' || !topicsAvailableFor(chatId) || !ctx.me.has_topics_enabled)
+      return;
+    const user = await findUserByTelegramId(chatId);
+    if (!user?.user_id || !user.username || user.is_group || user.blocked) return;
+    range
+      .text(
+        user.enable_topics ? '✅ Topic Organization Enabled' : '🚫 Topic Organization Disabled',
+        async (menuCtx) => {
+          await updateUserNotification(chatId, 'topics', !user.enable_topics);
+          menuCtx.menu.update();
+          await menuCtx.answerCallbackQuery(user.enable_topics ? 'Disabled' : 'Enabled');
+        },
+      )
+      .row();
+  })
   .back('↩ Go Back', async (ctx) => {
+    await ctx.answerCallbackQuery();
     await editHtml(ctx, '<b>Notification settings</b>\n\nManage global notification preferences.');
   });
 
-export const notificationStyleMenu = new Menu<IMenuContext>('nsm')
+export const notificationStyleMenu = new Menu<IMenuContext>('nsm', { autoAnswer: false })
   .text(
     (ctx) =>
       ctx.session.newNotifications
@@ -81,6 +102,7 @@ export const notificationStyleMenu = new Menu<IMenuContext>('nsm')
   )
   .row()
   .back('↩ Go Back', async (ctx) => {
+    await ctx.answerCallbackQuery();
     await editHtml(ctx, '<b>Notification settings</b>\n\nManage global notification preferences.');
   });
 
