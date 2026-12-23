@@ -1,14 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
-import defaults from '../../../sponsors.example.json';
 import logger from '##/platform/logger';
 
 const messages = z.array(z.string().trim().min(1));
 const schema = z.object({ telegram: messages, simplex: messages }).strict();
 
+type SponsorConfig = z.infer<typeof schema>;
+type SponsorChannel = keyof SponsorConfig;
+
+const empty: SponsorConfig = { telegram: [], simplex: [] };
+
 export function createSponsorPicker(file = 'sponsors.json', now = Date.now) {
-  let config = defaults;
+  let config: SponsorConfig = empty;
   let nextCheck = 0;
   let warned = false;
   const positions = {
@@ -16,7 +20,7 @@ export function createSponsorPicker(file = 'sponsors.json', now = Date.now) {
     simplex: new Map<string | number, number>(),
   };
 
-  return (channel: keyof typeof defaults, recipient: string | number): string => {
+  return (channel: SponsorChannel, recipient: string | number): string => {
     const time = now();
     if (time >= nextCheck) {
       nextCheck = time + 5000;
@@ -26,7 +30,7 @@ export function createSponsorPicker(file = 'sponsors.json', now = Date.now) {
         warned = false;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          config = defaults;
+          config = empty;
           warned = false;
         } else if (!warned) {
           logger.warn(

@@ -59,7 +59,7 @@ when building notifications, at most once every five seconds. Already formatted 
 Keep both arrays. Use Telegram HTML in `telegram` and plain text with full URLs in `simplex`.
 Messages rotate per recipient. Set either array to `[]` to hide that footer.
 Invalid JSON or an invalid list logs a warning and keeps the last valid configuration in memory.
-A missing file restores the bundled defaults.
+A missing file disables sponsor footers.
 
 ## Build and run
 

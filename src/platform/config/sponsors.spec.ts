@@ -11,11 +11,11 @@ test('reloads sponsor lists without interrupting per-recipient rotation', () => 
     const file = join(dir, 'sponsors.json');
     let time = 0;
     const pick = createSponsorPicker(file, () => time);
-    const original = pick('telegram', '1');
-    expect(original).toContain('Sponsored by');
+    expect(pick('telegram', '1')).toBe('');
+    expect(pick('simplex', 1)).toBe('');
 
     writeFileSync(file, JSON.stringify({ telegram: [' A ', 'B'], simplex: ['C'] }));
-    expect(pick('telegram', '1')).toBe(original);
+    expect(pick('telegram', '1')).toBe('');
     time += 5000;
     expect(pick('telegram', '1')).toBe('A');
     expect(pick('telegram', '2')).toBe('A');
@@ -35,7 +35,8 @@ test('reloads sponsor lists without interrupting per-recipient rotation', () => 
 
     rmSync(file);
     time += 5000;
-    expect(pick('telegram', '1')).toBe(original);
+    expect(pick('telegram', '1')).toBe('');
+    expect(pick('simplex', 1)).toBe('');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

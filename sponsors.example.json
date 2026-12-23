@@ -1,4 +1,4 @@
 {
-  "telegram": ["» Sponsored by <a href=\"https://betkarma.exchange\">BetKarma</a>"],
-  "simplex": ["» Sponsored by https://betkarma.exchange"]
+  "telegram": ["» Sponsored by <a href=\"https://example.com\">Example</a>"],
+  "simplex": ["» Sponsored by https://example.com"]
 }
