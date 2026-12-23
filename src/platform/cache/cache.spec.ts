@@ -12,18 +12,50 @@ const mockClient = {
 
 function makePipeline(execResult: unknown[] = []) {
   return {
+    set: jest.fn().mockReturnThis(),
     get: jest.fn().mockReturnThis(),
     del: jest.fn().mockReturnThis(),
     exec: jest.fn().mockResolvedValue(execResult),
   };
 }
 
-describe('RedisCache prefix operations', () => {
+describe('RedisCache', () => {
   let provider: RedisCache;
 
   beforeEach(() => {
     jest.clearAllMocks();
     provider = new RedisCache(mockClient as unknown as RedisClient);
+  });
+
+  test('saveMany omits absent expiry arguments and preserves TTL units', async () => {
+    const pipeline = makePipeline();
+    mockClient.pipeline.mockReturnValue(pipeline);
+
+    await provider.saveMany([
+      { key: 'a', value: true },
+      { key: 'b', value: 2, arg: 'EX', time: 60 },
+      { key: 'c', value: 3, arg: 'PX', time: 500 },
+    ]);
+
+    expect(pipeline.set.mock.calls).toEqual([
+      ['a', 'true'],
+      ['b', '2', 'EX', 60],
+      ['c', '3', 'PX', 500],
+    ]);
+    expect(pipeline.exec).toHaveBeenCalledTimes(1);
+  });
+
+  test('recoverMany preserves positions for missing and failed reads', async () => {
+    mockClient.pipeline.mockReturnValue(
+      makePipeline([
+        [null, 'false'],
+        [null, null],
+        [new Error('boom'), null],
+        [null, '42'],
+      ]),
+    );
+
+    expect(await provider.recoverMany(['a', 'b', 'c', 'd'])).toEqual([false, null, null, 42]);
   });
 
   test('recoverByPrefix uses SCAN across cursors, dedupes keys and parses values', async () => {

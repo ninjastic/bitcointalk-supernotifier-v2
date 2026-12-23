@@ -1,5 +1,3 @@
-import type { Ok, Redis as RedisClient } from 'ioredis';
-
 import Redis from 'ioredis';
 
 export interface RedisConfig {
@@ -21,7 +19,7 @@ export const redisConfig: RedisConfig = getRedisConfig();
 export interface SaveManyData {
   key: string;
   value: unknown;
-  arg?: string;
+  arg?: 'EX' | 'PX';
   time?: number;
 }
 
@@ -29,35 +27,43 @@ const SCAN_COUNT = 200;
 const PIPELINE_CHUNK_SIZE = 500;
 
 export class RedisCache {
-  private client: RedisClient;
+  private client: Redis;
 
-  constructor(client?: RedisClient) {
+  constructor(client?: Redis) {
     this.client = client ?? new Redis({ ...getRedisConfig(), connectionName: 'RedisProvider' });
   }
 
   public async save(
     key: string,
     value: unknown,
-    arg?: string,
+    arg?: 'EX' | 'PX',
     time?: number,
-    condition?: string,
-  ): Promise<Ok | null> {
-    if (arg && condition) {
-      return this.client.set(key, JSON.stringify(value), arg, time, condition);
+    condition?: 'NX' | 'XX',
+  ): Promise<'OK' | null> {
+    const data = JSON.stringify(value);
+    if (!arg) return this.client.set(key, data);
+    if (time === undefined) throw new Error('Redis expiry requires a duration');
+
+    if (arg === 'PX') {
+      if (condition === 'NX') return this.client.set(key, data, 'PX', time, 'NX');
+      if (condition === 'XX') return this.client.set(key, data, 'PX', time, 'XX');
+      return this.client.set(key, data, 'PX', time);
     }
 
-    if (arg) {
-      return this.client.set(key, JSON.stringify(value), arg, time);
-    }
-
-    return this.client.set(key, JSON.stringify(value));
+    if (condition === 'NX') return this.client.set(key, data, 'EX', time, 'NX');
+    if (condition === 'XX') return this.client.set(key, data, 'EX', time, 'XX');
+    return this.client.set(key, data, 'EX', time);
   }
 
   public async saveMany(values: SaveManyData[]): Promise<void> {
     const pipeline = this.client.pipeline();
 
     values.forEach((value) => {
-      pipeline.set(value.key, JSON.stringify(value.value), value.arg, value.time);
+      const data = JSON.stringify(value.value);
+      if (!value.arg) pipeline.set(value.key, data);
+      else if (value.time === undefined) throw new Error('Redis expiry requires a duration');
+      else if (value.arg === 'PX') pipeline.set(value.key, data, 'PX', value.time);
+      else pipeline.set(value.key, data, 'EX', value.time);
     });
 
     await pipeline.exec();
@@ -80,19 +86,12 @@ export class RedisCache {
       pipeline.get(key);
     });
 
-    const values: (T | null)[] = [];
+    const result = await pipeline.exec();
+    if (!result) return keys.map(() => null);
 
-    await pipeline.exec((_err, result) => {
-      result.forEach((res) => {
-        if (res[0] || res[1] === null || res[1] === undefined) {
-          values.push(null);
-        } else {
-          values.push(JSON.parse(res[1]) as T);
-        }
-      });
-    });
-
-    return values;
+    return result.map(([error, data]) =>
+      error || typeof data !== 'string' ? null : (JSON.parse(data) as T),
+    );
   }
 
   private async scanKeys(pattern: string): Promise<string[]> {
@@ -135,8 +134,8 @@ export class RedisCache {
 
       const result = await pipeline.exec();
 
-      result.forEach((res) => {
-        if (res[0] || res[1] === null || res[1] === undefined) {
+      result?.forEach((res) => {
+        if (res[0] || typeof res[1] !== 'string') {
           return;
         }
         const parsed = JSON.parse(res[1]) as T;
@@ -177,7 +176,7 @@ export class RedisCache {
 }
 
 let defaultCache: RedisCache | undefined;
-let rawRedisClient: RedisClient | undefined;
+let rawRedisClient: Redis | undefined;
 
 function getDefaultCache(): RedisCache {
   if (!defaultCache) {
@@ -186,7 +185,7 @@ function getDefaultCache(): RedisCache {
   return defaultCache;
 }
 
-export function getRedisClient(): RedisClient {
+export function getRedisClient(): Redis {
   if (!rawRedisClient) {
     rawRedisClient = new Redis(getRedisConfig());
   }
@@ -194,7 +193,7 @@ export function getRedisClient(): RedisClient {
 }
 
 export const cache = {
-  save: (key: string, value: unknown, arg?: string, time?: number, condition?: string) =>
+  save: (key: string, value: unknown, arg?: 'EX' | 'PX', time?: number, condition?: 'NX' | 'XX') =>
     getDefaultCache().save(key, value, arg, time, condition),
   saveMany: (values: SaveManyData[]) => getDefaultCache().saveMany(values),
   recover: <T>(key: string) => getDefaultCache().recover<T>(key),

@@ -1,6 +1,6 @@
 - Install the dependencies (requires [Bun 1.5+](https://bun.com))
 
-`bun install`
+`bun install --frozen-lockfile`
 
 - Copy the `.env.example` file to `.env`
 
