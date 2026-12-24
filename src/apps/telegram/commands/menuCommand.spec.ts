@@ -156,7 +156,7 @@ test('/menu in a private topic sends an auto-deleting notice then opens the menu
   expect(sent[0].message_thread_id).toBe(12000);
   expect(sent[0].disable_notification).toBe(true);
   expect(sent[0].text).toContain('/menu');
-  expect(sent[0].text).toContain('General');
+  expect(sent[0].text).toContain('"All" tab');
 
   expect(sent[1].parse_mode).toBe('HTML');
   expect(sent[1].message_thread_id).toBeUndefined();

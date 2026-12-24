@@ -22,7 +22,7 @@ async function menuCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
   if (isPrivateTopicMessage(ctx)) {
     await replyTemporarily(
       ctx,
-      '/menu lives in General — I opened it there for you.',
+      '/menu lives in the "All" tab. I opened it there for you.',
       undefined,
       TOPIC_MENU_NOTICE_SECONDS,
     ).catch((error) =>
