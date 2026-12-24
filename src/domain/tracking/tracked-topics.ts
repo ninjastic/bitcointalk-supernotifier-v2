@@ -1,9 +1,8 @@
 import { trackingResult, type TrackingResult } from './tracking-result';
 import type { DeleteResult, Post, TrackedTopic, TrackedTopicUser } from '##/platform/db/types';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
-import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { posts, trackedTopics, trackedTopicsUsers } from '##/platform/db/schema';
 import { addForumScraperJob } from '##/platform/queues/forum-scraper';
@@ -20,127 +19,94 @@ export async function findTrackedTopicByTopicId(
   return row as TrackedTopicWithPost | undefined;
 }
 
-export async function findTrackedTopicByPostId(
-  postId: number,
-): Promise<TrackedTopicWithPost | undefined> {
-  const row = await db.query.trackedTopics.findFirst({
-    where: eq(trackedTopics.post_id, postId),
-    with: { post: true },
-  });
-  return row as TrackedTopicWithPost | undefined;
-}
-
 export async function findTrackedTopicsByTelegramId(
   telegramId: string,
 ): Promise<TrackedTopicWithPost[]> {
   const rows = await db.query.trackedTopics.findMany({
-    where: sql`${telegramId} = ANY(${trackedTopics.tracking})`,
+    where: eq(trackedTopics.telegram_id, telegramId),
     with: { post: true },
   });
   return rows as TrackedTopicWithPost[];
 }
 
-export async function getTrackedTopicsByTelegramIdCached(
-  telegramId: string,
-): Promise<TrackedTopicWithPost[]> {
-  const cached = await cache.recover<TrackedTopicWithPost[]>(`trackedTopics:${telegramId}`);
-  if (cached) return cached;
-
-  const rows = await findTrackedTopicsByTelegramId(telegramId);
-  await cache.save(`trackedTopics:${telegramId}`, rows, 'EX', 1800);
-  return rows;
-}
-
 export async function findTrackedTopicsWithUsers(): Promise<TrackedTopic[]> {
-  return db
-    .select()
-    .from(trackedTopics)
-    .where(sql`array_length(${trackedTopics.tracking}, 1) > 0`);
-}
-
-export async function ensureTrackedTopic(topicId: number): Promise<TrackedTopicWithPost> {
-  const existing = await findTrackedTopicByTopicId(topicId);
-  if (existing) return existing;
-
-  const { post: topicPost } = await addForumScraperJob('scrapeTopic', { topic_id: topicId }, true, {
-    priority: 1,
-  });
-
-  if (!topicPost || topicPost.topic_id !== topicId) {
-    throw new Error(`Could not scrape topic ${topicId}`);
-  }
-
-  await db
-    .insert(trackedTopics)
-    .values({
-      post_id: topicPost.post_id,
-      topic_id: topicPost.topic_id,
-      tracking: [],
-    })
-    .onConflictDoNothing();
-  const topic = await findTrackedTopicByTopicId(topicId);
-  if (!topic) throw new Error(`Could not store topic ${topicId}`);
-  return topic;
+  return db.select().from(trackedTopics);
 }
 
 export async function addTrackedTopic(
   topicId: number,
   telegramId: string,
 ): Promise<TrackingResult<TrackedTopicWithPost>> {
-  const topic = await ensureTrackedTopic(topicId);
-  const [updated] = await db
-    .update(trackedTopics)
-    .set({ tracking: sql`array_append(${trackedTopics.tracking}, ${telegramId}::bigint)` })
-    .where(
-      and(
-        eq(trackedTopics.topic_id, topicId),
-        sql`NOT (${telegramId}::bigint = ANY(${trackedTopics.tracking}))`,
-      ),
-    )
+  const existing = await findTrackedTopicByTopicId(topicId);
+  const post =
+    existing?.post ??
+    (await addForumScraperJob('scrapeTopic', { topic_id: topicId }, true, { priority: 1 })).post;
+  if (!post || post.topic_id !== topicId) throw new Error(`Could not scrape topic ${topicId}`);
+  const [created] = await db
+    .insert(trackedTopics)
+    .values({ telegram_id: telegramId, topic_id: topicId, post_id: post.post_id })
+    .onConflictDoNothing()
     .returning();
-  if (!updated) return { status: 'already_tracked' };
-  await cache.invalidate(`trackedTopics:${telegramId}`);
-  return trackingResult({ ...topic, ...updated });
+  return trackingResult(created ? { ...created, post } : undefined);
 }
 
-export async function removeTrackedTopic(
-  topicId: number,
-  telegramId?: string,
-): Promise<TrackedTopicWithPost> {
-  const existing = await findTrackedTopicByTopicId(topicId);
-
-  if (!existing) {
-    throw new Error('Tracked topic does not exist.');
-  }
-
-  if (telegramId) {
-    const [updated] = await db
-      .update(trackedTopics)
-      .set({ tracking: sql`array_remove(${trackedTopics.tracking}, ${telegramId}::bigint)` })
-      .where(eq(trackedTopics.id, existing.id))
+export async function removeTrackedTopic(topicId: number, telegramId: string) {
+  // Capture the filters for Undo before the composite FK cascades the deletion.
+  return db.transaction(async (tx) => {
+    const where = and(
+      eq(trackedTopics.telegram_id, telegramId),
+      eq(trackedTopics.topic_id, topicId),
+    );
+    const existing = await tx.query.trackedTopics.findFirst({
+      where,
+      with: { post: true, trackedUsers: { columns: { username: true } } },
+    });
+    if (!existing) throw new Error('Tracked topic does not exist.');
+    const [deleted] = await tx
+      .delete(trackedTopics)
+      .where(and(where, eq(trackedTopics.id, existing.id)))
       .returning();
+    if (!deleted) throw new Error('Tracked topic does not exist.');
+    return {
+      ...deleted,
+      post: existing.post,
+      authors: existing.trackedUsers.map((row) => row.username),
+    };
+  });
+}
 
-    await cache.invalidate(`trackedTopics:${telegramId}`);
-    return { ...existing, ...updated };
-  }
-
-  return existing;
+export async function restoreTrackedTopic(
+  telegramId: string,
+  topicId: number,
+  postId: number,
+  authors: string[],
+) {
+  return db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(trackedTopics)
+      .values({ telegram_id: telegramId, topic_id: topicId, post_id: postId })
+      .onConflictDoNothing()
+      .returning();
+    if (created && authors.length) {
+      await tx.insert(trackedTopicsUsers).values(
+        authors.map((username) => ({
+          telegram_id: telegramId,
+          tracked_topic_id: topicId,
+          username,
+        })),
+      );
+    }
+    return trackingResult(created);
+  });
 }
 
 export async function findPostByTrackedTopic(topicId: number): Promise<Post | undefined> {
-  const cacheKey = `trackedTopics:topicId:${topicId}`;
-  const cached = await cache.recover<Post>(cacheKey);
-  if (cached) return cached;
-
   const tracked = await findTrackedTopicByTopicId(topicId);
   const postRows = tracked?.post
     ? [tracked.post]
     : await db.select().from(posts).where(eq(posts.topic_id, topicId)).limit(1);
   const post = postRows[0];
 
-  if (post) {
-    await cache.save(cacheKey, post, 'EX', 1800);
-  }
   return post;
 }
 
@@ -168,29 +134,6 @@ export async function findTrackedTopicUsers(
   return predicates.length ? query.where(and(...predicates)) : query;
 }
 
-export async function findTrackedTopicUsersCached({
-  telegram_id,
-  topic_id,
-  username,
-}: {
-  telegram_id?: string;
-  topic_id?: number;
-  username?: string;
-}): Promise<TrackedTopicUser[]> {
-  const cacheKey = `trackedTopics:${telegram_id}:${topic_id}:${username}`;
-  const cached = await cache.recover<TrackedTopicUser[]>(cacheKey);
-  if (cached) return cached;
-
-  const rows = await findTrackedTopicUsers({
-    telegram_id,
-    tracked_topic_id: topic_id,
-    username,
-  });
-
-  await cache.save(cacheKey, rows, 'EX', 1800);
-  return rows;
-}
-
 export async function createTrackedTopicUser({
   username,
   telegram_id,
@@ -199,7 +142,7 @@ export async function createTrackedTopicUser({
   username: string;
   telegram_id: string;
   topic_id: number;
-}): Promise<TrackedTopicUser> {
+}): Promise<TrackingResult<TrackedTopicUser>> {
   const [created] = await db
     .insert(trackedTopicsUsers)
     .values({
@@ -210,12 +153,7 @@ export async function createTrackedTopicUser({
     .onConflictDoNothing()
     .returning();
 
-  if (!created) {
-    throw new Error('User already exists in the specified tracked topic');
-  }
-
-  await cache.invalidateByPrefix(`trackedTopics:${telegram_id}:*`);
-  return created;
+  return trackingResult(created);
 }
 
 export async function deleteTrackedTopicUser(
@@ -225,8 +163,6 @@ export async function deleteTrackedTopicUser(
     .delete(trackedTopicsUsers)
     .where(eq(trackedTopicsUsers.id, trackedTopicUser.id))
     .returning({ id: trackedTopicsUsers.id });
-
-  await cache.invalidateByPrefix(`trackedTopics:${trackedTopicUser.telegram_id}:*`);
 
   return { affected: deleted.length };
 }

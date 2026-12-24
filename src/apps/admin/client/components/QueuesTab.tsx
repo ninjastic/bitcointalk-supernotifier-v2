@@ -45,9 +45,6 @@ function CacheStatusCard({
           {cacheStatus.redis.connectedClients !== null && (
             <span class="badge">clients {cacheStatus.redis.connectedClients}</span>
           )}
-          {cacheStatus.rescrapeSchedulesCount !== null && (
-            <span class="badge accent">rescrapes {cacheStatus.rescrapeSchedulesCount}</span>
-          )}
         </div>
       </div>
       <div class="table-wrap">
@@ -57,7 +54,6 @@ function CacheStatusCard({
               <th>Redis Key</th>
               <th>State</th>
               <th>TTL</th>
-              <th>Cached / DB</th>
               <th />
             </tr>
           </thead>
@@ -76,10 +72,6 @@ function CacheStatusCard({
                     : entry.ttlSeconds === -1
                       ? 'no expiry'
                       : `${entry.ttlSeconds}s`}
-                </td>
-                <td class="mono xs">
-                  {entry.cachedCount !== null ? `${entry.cachedCount} / ${entry.dbCount}` : '—'}{' '}
-                  {entry.exists && !entry.inSync && <span class="badge bad">drift!</span>}
                 </td>
                 <td>
                   <button

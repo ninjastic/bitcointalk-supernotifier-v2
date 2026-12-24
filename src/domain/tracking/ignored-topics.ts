@@ -1,8 +1,8 @@
 import type { IgnoredTopic, Post } from '##/platform/db/types';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
-import { cache } from '##/platform/cache/cache';
+import { trackingResult, type TrackingResult } from './tracking-result';
 import { db } from '##/platform/db/client';
 import { ignoredTopics } from '##/platform/db/schema';
 import { addForumScraperJob } from '##/platform/queues/forum-scraper';
@@ -11,19 +11,13 @@ export type IgnoredTopicWithPost = IgnoredTopic & { post?: Post | null };
 
 export async function findIgnoredTopicByTopicId(
   topicId: number,
+  telegramId?: string,
 ): Promise<IgnoredTopicWithPost | undefined> {
   const row = await db.query.ignoredTopics.findFirst({
-    where: eq(ignoredTopics.topic_id, topicId),
-    with: { post: true },
-  });
-  return row as IgnoredTopicWithPost | undefined;
-}
-
-export async function findIgnoredTopicByPostId(
-  postId: number,
-): Promise<IgnoredTopicWithPost | undefined> {
-  const row = await db.query.ignoredTopics.findFirst({
-    where: eq(ignoredTopics.post_id, postId),
+    where: and(
+      eq(ignoredTopics.topic_id, topicId),
+      telegramId === undefined ? undefined : eq(ignoredTopics.telegram_id, telegramId),
+    ),
     with: { post: true },
   });
   return row as IgnoredTopicWithPost | undefined;
@@ -33,95 +27,41 @@ export async function findIgnoredTopicsByTelegramId(
   telegramId: string,
 ): Promise<IgnoredTopicWithPost[]> {
   const rows = await db.query.ignoredTopics.findMany({
-    where: sql`${telegramId} = ANY(${ignoredTopics.ignoring})`,
+    where: eq(ignoredTopics.telegram_id, telegramId),
     with: { post: true },
   });
   return rows as IgnoredTopicWithPost[];
 }
 
-export async function getIgnoredTopicsByTelegramIdCached(
-  telegramId: string,
-): Promise<IgnoredTopicWithPost[]> {
-  const cached = await cache.recover<IgnoredTopicWithPost[]>(`ignoredTopics:${telegramId}`);
-  if (cached) return cached;
-
-  const rows = await findIgnoredTopicsByTelegramId(telegramId);
-  await cache.save(`ignoredTopics:${telegramId}`, rows, 'EX', 1800);
-  return rows;
-}
-
 export async function findIgnoredTopicsWithUsers(): Promise<IgnoredTopic[]> {
-  return db
-    .select()
-    .from(ignoredTopics)
-    .where(sql`array_length(${ignoredTopics.ignoring}, 1) > 0`);
+  return db.select().from(ignoredTopics);
 }
 
 export async function addIgnoredTopic(
   topicId: number,
-  telegramId?: string,
-): Promise<IgnoredTopicWithPost> {
-  if (!(await findIgnoredTopicByTopicId(topicId))) {
-    const { post: topicPost } = await addForumScraperJob(
-      'scrapeTopic',
-      { topic_id: topicId },
-      true,
-      {
-        priority: 1,
-      },
-    );
-
-    if (!topicPost) {
-      throw new Error(`Could not scrape topic ${topicId}`);
-    }
-
-    await db
-      .insert(ignoredTopics)
-      .values({
-        post_id: topicPost.post_id,
-        topic_id: topicPost.topic_id,
-        ignoring: [],
-      })
-      .onConflictDoNothing();
-  }
-
-  if (telegramId) {
-    const [updated] = await db
-      .update(ignoredTopics)
-      .set({ ignoring: sql`array_append(${ignoredTopics.ignoring}, ${telegramId}::bigint)` })
-      .where(
-        and(
-          eq(ignoredTopics.topic_id, topicId),
-          sql`NOT (${telegramId}::bigint = ANY(${ignoredTopics.ignoring}))`,
-        ),
-      )
-      .returning({ id: ignoredTopics.id });
-    if (!updated) throw new Error('Topic already being ignored.');
-    await cache.invalidate(`ignoredTopics:${telegramId}`);
-  }
-  return (await findIgnoredTopicByTopicId(topicId))!;
+  telegramId: string,
+): Promise<TrackingResult<IgnoredTopicWithPost>> {
+  const existing = await findIgnoredTopicByTopicId(topicId);
+  const post =
+    existing?.post ??
+    (await addForumScraperJob('scrapeTopic', { topic_id: topicId }, true, { priority: 1 })).post;
+  if (!post || post.topic_id !== topicId) throw new Error(`Could not scrape topic ${topicId}`);
+  const [created] = await db
+    .insert(ignoredTopics)
+    .values({ telegram_id: telegramId, topic_id: topicId, post_id: post.post_id })
+    .onConflictDoNothing()
+    .returning();
+  return trackingResult(created ? { ...created, post } : undefined);
 }
 
 export async function removeIgnoredTopic(
-  postId: number,
-  telegramId?: string,
+  topicId: number,
+  telegramId: string,
 ): Promise<IgnoredTopicWithPost> {
-  const existing = await findIgnoredTopicByPostId(postId);
-
-  if (!existing) {
-    throw new Error('Ignored topic does not exist.');
-  }
-
-  if (telegramId) {
-    const [updated] = await db
-      .update(ignoredTopics)
-      .set({ ignoring: sql`array_remove(${ignoredTopics.ignoring}, ${telegramId}::bigint)` })
-      .where(eq(ignoredTopics.id, existing.id))
-      .returning();
-
-    await cache.invalidate(`ignoredTopics:${telegramId}`);
-    return { ...existing, ...updated };
-  }
-
-  return existing;
+  const [deleted] = await db
+    .delete(ignoredTopics)
+    .where(and(eq(ignoredTopics.telegram_id, telegramId), eq(ignoredTopics.topic_id, topicId)))
+    .returning();
+  if (!deleted) throw new Error('Ignored topic does not exist.');
+  return deleted;
 }

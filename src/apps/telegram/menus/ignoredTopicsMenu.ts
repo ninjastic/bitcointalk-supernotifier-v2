@@ -2,9 +2,9 @@ import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
 import { format } from 'date-fns';
 
-import { getPost } from '##/domain/posts/posts';
 import {
-  getIgnoredTopicsByTelegramIdCached,
+  findIgnoredTopicByTopicId,
+  findIgnoredTopicsByTelegramId,
   removeIgnoredTopic,
 } from '##/domain/tracking/ignored-topics';
 
@@ -16,13 +16,14 @@ import { addPaginationRow, clampPage, editHtml, editHtmlMenu } from './menu-util
 export const IGNORED_TOPICS_MENU_HTML =
   "<b>Ignored Topics</b>\n\nAdd or remove ignored topics so you don't get notifications from them.";
 
-async function getPostInfo(postId: number | null | undefined) {
-  if (postId == null) return undefined;
-  return getPost({ postId, shouldCache: true, shouldScrape: false });
+async function getPostInfo(ctx: IMenuContext) {
+  const topicId = ctx.session.selectedIgnoredTopicId;
+  if (topicId == null) return undefined;
+  return (await findIgnoredTopicByTopicId(topicId, String(ctx.chat.id)))?.post;
 }
 
 async function ignoredTopicInfoHtml(ctx: IMenuContext): Promise<string | null> {
-  const post = await getPostInfo(ctx.session.selectedIgnoredTopicPostId);
+  const post = await getPostInfo(ctx);
   if (!post) return null;
   const formattedDate = format(new Date(post.date), 'Pp');
   return `<b>Ignored Topic:</b>\n\n🏷️ <b>Title:</b> ${escape(post.title)}\n✍️ <b>Author:</b> ${escape(post.author)}\n🕗 <b>Date:</b> ${formattedDate}\n`;
@@ -30,20 +31,21 @@ async function ignoredTopicInfoHtml(ctx: IMenuContext): Promise<string | null> {
 
 const confirmRemoveIgnoredTopicMenu = new Menu<IMenuContext>('itr')
   .text('Yes, do it!', async (ctx) => {
-    const postId = ctx.session.selectedIgnoredTopicPostId;
-    if (postId == null) {
+    const topicId = ctx.session.selectedIgnoredTopicId;
+    if (topicId == null) {
       await editHtmlMenu(ctx, IGNORED_TOPICS_MENU_HTML, ignoredTopicsMenu);
       return;
     }
-    const removed = await removeIgnoredTopic(postId, String(ctx.chat.id)).catch(() => null);
-    ctx.session.selectedIgnoredTopicPostId = null;
+    const post = await getPostInfo(ctx);
+    const removed = await removeIgnoredTopic(topicId, String(ctx.chat.id)).catch(() => null);
+    ctx.session.selectedIgnoredTopicId = null;
     await Promise.all([
       editHtmlMenu(ctx, IGNORED_TOPICS_MENU_HTML, ignoredTopicsMenu),
       removed &&
         offerUndo(
           ctx,
           { kind: 'ignored_topic', topic_id: removed.topic_id },
-          removed.post?.title ?? String(removed.topic_id),
+          post?.title ?? String(removed.topic_id),
         ),
     ]);
   })
@@ -51,7 +53,7 @@ const confirmRemoveIgnoredTopicMenu = new Menu<IMenuContext>('itr')
   .back('No, go back!', async (ctx) => {
     const html = await ignoredTopicInfoHtml(ctx);
     if (!html) {
-      ctx.session.selectedIgnoredTopicPostId = null;
+      ctx.session.selectedIgnoredTopicId = null;
       ctx.menu.nav('itm');
       await editHtml(ctx, IGNORED_TOPICS_MENU_HTML);
       return;
@@ -61,9 +63,9 @@ const confirmRemoveIgnoredTopicMenu = new Menu<IMenuContext>('itr')
 
 const ignoredTopicsMenuInfoMenu = new Menu<IMenuContext>('iti')
   .submenu('🚫 Stop Ignoring', 'itr', async (ctx) => {
-    const post = await getPostInfo(ctx.session.selectedIgnoredTopicPostId);
+    const post = await getPostInfo(ctx);
     if (!post) {
-      ctx.session.selectedIgnoredTopicPostId = null;
+      ctx.session.selectedIgnoredTopicId = null;
       ctx.menu.nav('itm');
       await editHtml(ctx, IGNORED_TOPICS_MENU_HTML);
       return;
@@ -75,13 +77,13 @@ const ignoredTopicsMenuInfoMenu = new Menu<IMenuContext>('iti')
   })
   .row()
   .back('↩ Go Back', async (ctx) => {
-    ctx.session.selectedIgnoredTopicPostId = null;
+    ctx.session.selectedIgnoredTopicId = null;
     await editHtml(ctx, IGNORED_TOPICS_MENU_HTML);
   });
 
 const ignoredTopicsMenu = new Menu<IMenuContext>('itm')
   .dynamic(async (ctx, range) => {
-    const ignoredTopics = (await getIgnoredTopicsByTelegramIdCached(String(ctx.chat.id))).filter(
+    const ignoredTopics = (await findIgnoredTopicsByTelegramId(String(ctx.chat.id))).filter(
       (choice) => Boolean(choice.post),
     );
     const totalPages = Math.max(1, Math.ceil(ignoredTopics.length / 10));
@@ -93,11 +95,11 @@ const ignoredTopicsMenu = new Menu<IMenuContext>('itm')
       let title = post.title.substring(0, 35);
       title += post.title.length >= 35 ? '...' : '';
       range
-        .submenu({ text: title, payload: String(post.post_id) }, 'iti', async (menuCtx) => {
-          menuCtx.session.selectedIgnoredTopicPostId = Number(menuCtx.match);
+        .submenu({ text: title, payload: String(choice.topic_id) }, 'iti', async (menuCtx) => {
+          menuCtx.session.selectedIgnoredTopicId = Number(menuCtx.match);
           const html = await ignoredTopicInfoHtml(menuCtx);
           if (!html) {
-            menuCtx.session.selectedIgnoredTopicPostId = null;
+            menuCtx.session.selectedIgnoredTopicId = null;
             menuCtx.menu.nav('itm');
             await editHtml(menuCtx, IGNORED_TOPICS_MENU_HTML);
             return;

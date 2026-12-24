@@ -3,8 +3,6 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   type AdminUserSearchResult,
   apiFetch,
-  confirmFlushCache,
-  type ConfirmModalState,
   errorMessage,
   type ExplainMeritNotificationResponse,
   type ExplainPostNotificationResponse,
@@ -22,14 +20,12 @@ export function ExplainTab({
   initialUser,
   refreshKey,
   onToast,
-  onConfirm,
 }: {
   initialMode: 'post' | 'merit';
   initialPostId?: string;
   initialUser?: string;
   refreshKey: number;
   onToast: ToastFn;
-  onConfirm: (modal: ConfirmModalState) => void;
 }) {
   const [mode, setMode] = useState<'post' | 'merit'>(initialMode);
   const [postId, setPostId] = useState(initialPostId ?? '');
@@ -104,15 +100,6 @@ export function ExplainTab({
       void executeExplain(initialMode, initialPostId, '', initialUser);
     }
   }, [initialMode, initialPostId, initialUser, refreshKey]);
-
-  const handleFlushCache = (key: 'trackedPhrases' | 'advancedMatches') => {
-    confirmFlushCache({
-      key,
-      onConfirm,
-      onToast,
-      onFlushed: () => void executeExplain(mode, postId, meritId, user),
-    });
-  };
 
   const handleUserInput = (val: string) => {
     setUser(val);
@@ -285,11 +272,7 @@ export function ExplainTab({
           )}
 
           {mode === 'post' && postResult?.evaluation && (
-            <ExplainPostView
-              evaluation={postResult.evaluation}
-              onToast={onToast}
-              onFlushCache={handleFlushCache}
-            />
+            <ExplainPostView evaluation={postResult.evaluation} onToast={onToast} />
           )}
 
           {activeResult.logs.length > 0 && (

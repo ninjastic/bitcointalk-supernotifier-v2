@@ -57,7 +57,7 @@ async function open(kind: keyof typeof menus, group = false, thread = group ? 7 
   const add = jest.fn().mockResolvedValue({});
   jest.spyOn(queue, 'getTelegramQueue').mockReturnValue({ add } as never);
   jest.spyOn(phrases, 'findTrackedPhrasesByTelegramId').mockResolvedValue([]);
-  jest.spyOn(topics, 'getTrackedTopicsByTelegramIdCached').mockResolvedValue(
+  jest.spyOn(topics, 'findTrackedTopicsByTelegramId').mockResolvedValue(
     kind === 'topicSearch'
       ? [
           {
@@ -67,12 +67,12 @@ async function open(kind: keyof typeof menus, group = false, thread = group ? 7 
         ]
       : [],
   );
-  jest.spyOn(topics, 'findTrackedTopicUsersCached').mockResolvedValue([]);
+  jest.spyOn(topics, 'findTrackedTopicUsers').mockResolvedValue([]);
   jest.spyOn(boards, 'findTrackedBoardsByTelegramId').mockResolvedValue([]);
   jest.spyOn(users, 'findTrackedUsersByTelegramId').mockResolvedValue([]);
   jest.spyOn(ignoredBoards, 'findIgnoredBoardsByTelegramId').mockResolvedValue([]);
-  jest.spyOn(ignoredTopics, 'getIgnoredTopicsByTelegramIdCached').mockResolvedValue([]);
-  jest.spyOn(ignoredUsers, 'getIgnoredUsersByTelegramIdCached').mockResolvedValue([]);
+  jest.spyOn(ignoredTopics, 'findIgnoredTopicsByTelegramId').mockResolvedValue([]);
+  jest.spyOn(ignoredUsers, 'findIgnoredUsersByTelegramId').mockResolvedValue([]);
   jest.spyOn(topics, 'findPostByTrackedTopic').mockResolvedValue({
     topic_id: 55,
     post_id: 550,
@@ -500,8 +500,8 @@ test('ignoredBoard supports single and child boards and expires legacy ibc/ibx b
 test('ignoredTopic accepts ID and handles duplicates', async () => {
   const add = jest
     .spyOn(ignoredTopics, 'addIgnoredTopic')
-    .mockResolvedValueOnce({ post: { title: 'Noisy topic' } } as never)
-    .mockRejectedValueOnce(new Error('Topic already being ignored.'));
+    .mockResolvedValueOnce({ status: 'created', item: { post: { title: 'Noisy topic' } } } as never)
+    .mockResolvedValueOnce({ status: 'already_tracked' });
   const first = await open('ignoredTopic');
   await first.send('123');
   expect(add).toHaveBeenCalledWith(123, '701');
@@ -512,9 +512,7 @@ test('ignoredTopic accepts ID and handles duplicates', async () => {
 });
 
 test('ignoredUser handles duplicates and updates list', async () => {
-  jest
-    .spyOn(ignoredUsers, 'addIgnoredUser')
-    .mockRejectedValueOnce(new Error('User already being ignored.'));
+  jest.spyOn(ignoredUsers, 'addIgnoredUser').mockResolvedValueOnce({ status: 'already_tracked' });
   const { send, calls, last } = await open('ignoredUser');
   await send('Spammer');
   expect(calls.some((c) => c.text?.includes('already ignoring this user'))).toBe(true);
@@ -524,8 +522,8 @@ test('ignoredUser handles duplicates and updates list', async () => {
 test('topicAuthor adds whitelisted author and handles duplicates', async () => {
   const create = jest
     .spyOn(topics, 'createTrackedTopicUser')
-    .mockResolvedValueOnce({} as never)
-    .mockRejectedValueOnce(new Error('User already exists in the specified tracked topic'));
+    .mockResolvedValueOnce({ status: 'created', item: {} as never })
+    .mockResolvedValueOnce({ status: 'already_tracked' });
   const { send, last } = await open('topicAuthor');
   await send(' Alice ');
   expect(create).toHaveBeenCalledWith({

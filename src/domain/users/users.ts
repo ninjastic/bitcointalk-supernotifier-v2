@@ -28,6 +28,8 @@ export interface FindOneUserConditions {
 }
 
 export interface CreateUserInput {
+  post_length?: number;
+  min_tracked_board_posts?: number;
   user_id?: number | null;
   username?: string | null;
   alternative_usernames?: string[];

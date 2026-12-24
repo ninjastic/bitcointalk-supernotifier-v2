@@ -1,11 +1,13 @@
 import { findOnePostByPostId, findPosts } from '##/domain/posts/posts';
 import {
+  cancelScheduledPostRescrapes,
   findDeletedPostVersion,
   markTopicPostsDeleted,
   savePostVersion,
 } from '##/domain/posts/versions';
 import { getUsersWithModlogs } from '##/domain/users/users';
-import { cache } from '##/platform/cache/cache';
+import { subDays } from 'date-fns';
+import { notificationDedupeKey } from '##/domain/notifications/notifications';
 import { commitNotifications, type PendingNotification } from '##/domain/notifications/outbox';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { db } from '##/platform/db/client';
@@ -22,7 +24,6 @@ async function markPostAsDeleted(postId: number): Promise<void> {
       post_id: postId,
       deleted: true,
     });
-    await cache.invalidateByPrefix(`rescrapePost:${postId}:*`);
   }
 }
 
@@ -43,7 +44,7 @@ export async function checkModLogs(): Promise<void> {
       const postsDeleted = topicPosts.filter((topicPost) => topicPost.author_uid === user.user_id);
 
       jobs.push({
-        job_id: `modlog-${removedTopicModlog.id}-${user.telegram_id}`,
+        job_id: notificationDedupeKey.modlog(removedTopicModlog.id, user.telegram_id),
         recipe: 'sendRemovedTopicNotification',
         payload: {
           user,
@@ -73,6 +74,7 @@ export async function checkModLogs(): Promise<void> {
     }
 
     await markPostAsDeleted(post.post_id);
+    await cancelScheduledPostRescrapes([post.post_id]);
     await setModLogChecked(deletedReplyModlog);
   }
 
@@ -83,15 +85,19 @@ export async function checkModLogs(): Promise<void> {
     if (!Number.isInteger(uid) || uid <= 0) {
       logger.warn({ modlogId: nukedUserModlog.id }, 'Skipping nuke without a valid user ID');
     } else {
+      const cutoff = subDays(new Date(), 8);
       let after = 0;
       while (true) {
         const batch = await db
-          .select({ post_id: posts.post_id })
+          .select({ post_id: posts.post_id, date: posts.date })
           .from(posts)
           .where(and(eq(posts.author_uid, uid), gt(posts.post_id, after)))
           .orderBy(asc(posts.post_id))
           .limit(500);
         for (const row of batch) await markPostAsDeleted(row.post_id);
+        await cancelScheduledPostRescrapes(
+          batch.filter((row) => row.date >= cutoff).map((row) => row.post_id),
+        );
         if (batch.length < 500) break;
         after = batch.at(-1)!.post_id;
       }
@@ -106,7 +112,7 @@ export async function checkModLogs(): Promise<void> {
       const jobs: PendingNotification[] = usersList
         .filter((user) => sigBanModlog.user_id > 0 && user.user_id === sigBanModlog.user_id)
         .map((user) => ({
-          job_id: `modlog-${sigBanModlog.id}-${user.telegram_id}`,
+          job_id: notificationDedupeKey.modlog(sigBanModlog.id, user.telegram_id),
           recipe: 'sendSigBanNotification',
           payload: { user, modLog: sigBanModlog },
         }));

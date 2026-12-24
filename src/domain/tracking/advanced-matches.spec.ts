@@ -4,7 +4,6 @@ import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 
 import {
-  CHECKER_ADVANCED_MATCHES_CACHE,
   createAdvancedMatch,
   findAdvancedMatchById,
   removeAdvancedMatch,
@@ -33,7 +32,7 @@ describe('advanced-matches domain', () => {
     jest.restoreAllMocks();
   });
 
-  test('createAdvancedMatch inserts parent and child rows inside a transaction and invalidates caches', async () => {
+  test('createAdvancedMatch inserts parent and child rows inside a transaction without caching', async () => {
     const insertedTables: unknown[] = [];
     const insertedValues: unknown[] = [];
 
@@ -69,8 +68,7 @@ describe('advanced-matches domain', () => {
     expect(insertedValues[1]).toEqual([{ advanced_match_id: 'am-1', author: 'satoshi' }]);
     expect(insertedValues[2]).toEqual([{ advanced_match_id: 'am-1', board_id: 1 }]);
     expect(insertedValues[3]).toEqual([{ advanced_match_id: 'am-1', topic_id: 10 }]);
-    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   test('createAdvancedMatch rejects missing name, missing filters, or invalid regex', async () => {
@@ -124,9 +122,7 @@ describe('advanced-matches domain', () => {
     expect(tx.update).toHaveBeenCalledTimes(1);
     expect(deletedCount.count).toBe(2);
     expect(insertedCount.count).toBe(1);
-    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:id:am-1');
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   test('findAdvancedMatchById does not cache undefined', async () => {
@@ -166,7 +162,7 @@ describe('advanced-matches domain', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  test('removeAdvancedMatch deletes and invalidates all 3 cache keys', async () => {
+  test('removeAdvancedMatch deletes without cache invalidations', async () => {
     jest.spyOn(db.query.advancedMatches, 'findFirst').mockResolvedValue(makeFullMatch() as never);
     const whereMock = jest.fn().mockResolvedValue(undefined);
     jest
@@ -177,8 +173,6 @@ describe('advanced-matches domain', () => {
     const removed = await removeAdvancedMatch('am-1', '42');
     expect(removed.id).toBe('am-1');
     expect(whereMock).toHaveBeenCalledTimes(1);
-    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:id:am-1');
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 });

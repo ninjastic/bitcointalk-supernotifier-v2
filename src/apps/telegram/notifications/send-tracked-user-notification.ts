@@ -8,7 +8,6 @@ import {
   notificationDedupeKey,
   NotificationType,
 } from '##/domain/notifications/notifications';
-import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
 import { filterPostContent } from './filter-post-content';
@@ -16,18 +15,18 @@ import { filterPostContent } from './filter-post-content';
 export async function sendTrackedUserNotification({
   bot,
   job,
+  postLength = 150,
   telegramId,
   post,
   isTopic,
 }: {
   bot: TelegramBot;
   job?: DeliveryJob;
+  postLength?: number;
   telegramId: string;
   post: Post;
   isTopic: boolean;
 }): Promise<boolean> {
-  const postLength = (await cache.recover<number>(`${telegramId}:postLength`)) ?? 150;
-
   const message = buildTrackedUserNotificationMessage(
     post,
     filterPostContent(post.content),

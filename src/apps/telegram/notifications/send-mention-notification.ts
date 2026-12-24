@@ -8,7 +8,6 @@ import {
   notificationDedupeKey,
   NotificationType,
 } from '##/domain/notifications/notifications';
-import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
 import { filterMentionContent } from './filter-mention-content';
@@ -16,17 +15,17 @@ import { filterMentionContent } from './filter-mention-content';
 type MentionNotificationData = RecipeMetadata['sendMentionNotification'] & {
   bot: TelegramBot;
   job?: DeliveryJob;
+  postLength?: number;
 };
 
 export async function sendMentionNotification({
   bot,
   job,
+  postLength = 150,
   post,
   user,
   mentionType,
 }: MentionNotificationData): Promise<boolean> {
-  const postLength = (await cache.recover<number>(`${user.telegram_id}:postLength`)) ?? 150;
-
   const message = buildMentionNotificationMessage(
     post,
     filterMentionContent(post.content, user.username ?? '', mentionType),

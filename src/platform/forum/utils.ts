@@ -81,8 +81,8 @@ export interface PreparedPostMentionContent {
 }
 
 export interface NotificationIgnoreIndex {
-  ignoredUsersByAuthor: Map<string, Set<string>>;
-  ignoredTopicsByTopicId: Map<number, Set<string>>;
+  ignoredUsersByKey: Set<string>;
+  ignoredTopicsByKey: Set<string>;
   ignoredBoardsByKey: Set<string>;
 }
 
@@ -93,48 +93,30 @@ export interface NotificationIgnorePolicy {
 }
 
 const emptyNotificationIgnoreIndex: NotificationIgnoreIndex = {
-  ignoredUsersByAuthor: new Map(),
-  ignoredTopicsByTopicId: new Map(),
+  ignoredUsersByKey: new Set(),
+  ignoredTopicsByKey: new Set(),
   ignoredBoardsByKey: new Set(),
 };
-
-function appendToSetMap<T>(map: Map<T, Set<string>>, key: T, value: string): void {
-  const current = map.get(key) ?? new Set<string>();
-  current.add(value);
-  map.set(key, current);
-}
 
 export function createNotificationIgnoreIndex(
   ignoredUsers: IgnoredUser[] = [],
   ignoredTopics: IgnoredTopic[] = [],
   ignoredBoards: IgnoredBoard[] = [],
 ): NotificationIgnoreIndex {
-  const ignoredUsersByAuthor = new Map<string, Set<string>>();
-  const ignoredTopicsByTopicId = new Map<number, Set<string>>();
+  const ignoredUsersByKey = new Set(
+    ignoredUsers.map((row) => `${row.username.trim().toLowerCase()}:${row.telegram_id}`),
+  );
+  const ignoredTopicsByKey = new Set(
+    ignoredTopics.map((row) => `${row.topic_id}:${row.telegram_id}`),
+  );
   const ignoredBoardsByKey = new Set<string>();
-
-  ignoredUsers.forEach((ignoredUser) => {
-    const username = ignoredUser.username?.toLowerCase();
-    if (!username) return;
-
-    ignoredUser.ignoring.forEach((telegramId) =>
-      appendToSetMap(ignoredUsersByAuthor, username, telegramId),
-    );
-  });
-
-  ignoredTopics.forEach((ignoredTopic) => {
-    ignoredTopic.ignoring.forEach((telegramId) =>
-      appendToSetMap(ignoredTopicsByTopicId, ignoredTopic.topic_id, telegramId),
-    );
-  });
-
   ignoredBoards.forEach((ignoredBoard) => {
     ignoredBoardsByKey.add(`${ignoredBoard.board_id}:${ignoredBoard.telegram_id}`);
   });
 
   return {
-    ignoredUsersByAuthor,
-    ignoredTopicsByTopicId,
+    ignoredUsersByKey,
+    ignoredTopicsByKey,
     ignoredBoardsByKey,
   };
 }
@@ -164,32 +146,31 @@ export function preparePostMentionContent(content: string): PreparedPostMentionC
   };
 }
 
+export function getIgnoreFlags(post: Post, user: User, index: NotificationIgnoreIndex) {
+  const author = post.author.toLowerCase();
+  return {
+    isSameUsername: Boolean(user.username) && author === user.username?.toLowerCase(),
+    isSameUid: Boolean(user.user_id) && post.author_uid === user.user_id,
+    isUserBlocked: user.blocked,
+    isAuthorIgnored: index.ignoredUsersByKey.has(`${author}:${user.telegram_id}`),
+    isTopicIgnored: index.ignoredTopicsByKey.has(`${post.topic_id}:${user.telegram_id}`),
+    isBoardIgnored: index.ignoredBoardsByKey.has(`${post.board_id}:${user.telegram_id}`),
+  };
+}
 export function shouldNotifyUserWithIndex(
   post: Post,
   user: User,
-  ignoreIndex: NotificationIgnoreIndex = emptyNotificationIgnoreIndex,
+  index: NotificationIgnoreIndex = emptyNotificationIgnoreIndex,
   policy: NotificationIgnorePolicy = {},
-): boolean {
-  const { checkIgnoredAuthor = true, checkIgnoredTopic = true, checkIgnoredBoard = true } = policy;
-  const authorLower = post.author.toLowerCase();
-  const isSameUsername = Boolean(user.username) && authorLower === user.username!.toLowerCase();
-  const isSameUid = Boolean(user.user_id) && post.author_uid === user.user_id;
-  const isUserBlocked = user.blocked;
-  const isAuthorIgnored =
-    checkIgnoredAuthor && ignoreIndex.ignoredUsersByAuthor.get(authorLower)?.has(user.telegram_id);
-  const isTopicIgnored =
-    checkIgnoredTopic &&
-    ignoreIndex.ignoredTopicsByTopicId.get(post.topic_id)?.has(user.telegram_id);
-  const isBoardIgnored =
-    checkIgnoredBoard && ignoreIndex.ignoredBoardsByKey.has(`${post.board_id}:${user.telegram_id}`);
-
+) {
+  const flags = getIgnoreFlags(post, user, index);
   return !(
-    isSameUsername ||
-    isSameUid ||
-    isAuthorIgnored ||
-    isTopicIgnored ||
-    isUserBlocked ||
-    isBoardIgnored
+    flags.isSameUsername ||
+    flags.isSameUid ||
+    flags.isUserBlocked ||
+    (policy.checkIgnoredAuthor !== false && flags.isAuthorIgnored) ||
+    (policy.checkIgnoredTopic !== false && flags.isTopicIgnored) ||
+    (policy.checkIgnoredBoard !== false && flags.isBoardIgnored)
   );
 }
 

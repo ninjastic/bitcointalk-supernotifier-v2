@@ -6,8 +6,6 @@ import type {
   AdvancedMatchWithRelations,
 } from '##/platform/db/types';
 
-export const CHECKER_ADVANCED_MATCHES_CACHE = 'advancedMatches:checker:v1';
-
 export type CheckerAdvancedMatch = AdvancedMatch & {
   authors: AdvancedMatchAuthor[];
   boards: AdvancedMatchBoard[];
@@ -16,7 +14,6 @@ export type CheckerAdvancedMatch = AdvancedMatch & {
 
 import { and, asc, eq } from 'drizzle-orm';
 
-import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import {
   advancedMatchAuthors,
@@ -100,9 +97,6 @@ export async function findAdvancedMatches(
 }
 
 export async function getCheckerAdvancedMatches(): Promise<CheckerAdvancedMatch[]> {
-  const cached = await cache.recover<CheckerAdvancedMatch[]>(CHECKER_ADVANCED_MATCHES_CACHE);
-  if (cached) return cached;
-
   const rows = await db.query.advancedMatches.findMany({
     with: {
       authors: true,
@@ -111,7 +105,6 @@ export async function getCheckerAdvancedMatches(): Promise<CheckerAdvancedMatch[
     },
     orderBy: [asc(advancedMatches.created_at)],
   });
-  await cache.save(CHECKER_ADVANCED_MATCHES_CACHE, rows);
   return rows as CheckerAdvancedMatch[];
 }
 
@@ -128,27 +121,13 @@ export async function findOneAdvancedMatch(
 export async function findAdvancedMatchById(
   id: string,
 ): Promise<AdvancedMatchWithRelations | undefined> {
-  const cacheKey = `advancedMatches:id:${id}`;
-  const cached = await cache.recover<AdvancedMatchWithRelations>(cacheKey);
-  if (cached) return cached;
-
-  const row = await findOneAdvancedMatch({ id });
-  if (row) {
-    await cache.save(cacheKey, row, 'EX', 1800);
-  }
-  return row;
+  return findOneAdvancedMatch({ id });
 }
 
 export async function findAdvancedMatchesByTelegramId(
   telegramId: string,
 ): Promise<AdvancedMatchWithRelations[]> {
-  const cacheKey = `advancedMatches:${telegramId}`;
-  const cached = await cache.recover<AdvancedMatchWithRelations[]>(cacheKey);
-  if (cached) return cached;
-
-  const rows = await findAdvancedMatches({ telegram_id: telegramId });
-  await cache.save(cacheKey, rows, 'EX', 1800);
-  return rows;
+  return findAdvancedMatches({ telegram_id: telegramId });
 }
 
 export async function createAdvancedMatch(
@@ -212,9 +191,6 @@ export async function createAdvancedMatch(
 
     return inserted.id;
   });
-
-  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
-  await cache.invalidate(`advancedMatches:${data.telegram_id}`);
 
   const fullMatch = await findOneAdvancedMatch({ id: createdId });
   return fullMatch!;
@@ -280,10 +256,6 @@ export async function updateAdvancedMatch(
     }
   });
 
-  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
-  await cache.invalidate(`advancedMatches:id:${id}`);
-  await cache.invalidate(`advancedMatches:${telegramId}`);
-
   const updated = await findOneAdvancedMatch({ id, telegram_id: telegramId });
   return updated!;
 }
@@ -301,10 +273,6 @@ export async function removeAdvancedMatch(
   await db
     .delete(advancedMatches)
     .where(and(eq(advancedMatches.id, id), eq(advancedMatches.telegram_id, telegramId)));
-
-  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
-  await cache.invalidate(`advancedMatches:id:${id}`);
-  await cache.invalidate(`advancedMatches:${telegramId}`);
 
   return existing;
 }

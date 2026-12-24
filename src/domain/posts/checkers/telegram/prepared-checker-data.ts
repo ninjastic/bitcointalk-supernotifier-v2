@@ -38,7 +38,7 @@ export interface CheckerContext {
   autoTrackUsersByUid: Map<number, User[]>;
   boardsById: Map<number, BoardSummary>;
   ignoreIndex: NotificationIgnoreIndex;
-  trackedTopicsByTopicId: Map<number, TrackedTopic>;
+  trackedTopicsByTopicId: Map<number, TrackedTopic[]>;
   trackedTopicUsersByKey: Map<string, TrackedTopicUser[]>;
   trackedUsersByUsername: Map<string, TrackedUser[]>;
   trackedBoardsByBoardId: Map<number, TrackedBoard[]>;

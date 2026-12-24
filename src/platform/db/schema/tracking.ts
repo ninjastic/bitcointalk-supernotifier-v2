@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  foreignKey,
   index,
   integer,
   pgTable,
@@ -69,7 +70,9 @@ export const trackedTopics = pgTable(
     post_id: integer('post_id')
       .notNull()
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
-    tracking: bigintString('tracking').array().notNull(),
+    telegram_id: bigintString('telegram_id')
+      .notNull()
+      .references(() => users.telegram_id),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
       .defaultNow()
@@ -77,8 +80,8 @@ export const trackedTopics = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    uniqueIndex('UQ_4d28d2ee301ed01ebc2da4098ff').on(table.post_id),
-    uniqueIndex('UQ_672a00b07b4ee28ea800ba848a1').on(table.topic_id),
+    uniqueIndex('tracked_topics_telegram_id_topic_id_idx').on(table.telegram_id, table.topic_id),
+    index('tracked_topics_topic_id_idx').on(table.topic_id),
   ],
 );
 
@@ -88,9 +91,7 @@ export const trackedTopicsUsers = pgTable(
     id: uuid('id')
       .default(sql`uuid_generate_v4()`)
       .primaryKey(),
-    tracked_topic_id: integer('tracked_topic_id')
-      .notNull()
-      .references(() => trackedTopics.topic_id),
+    tracked_topic_id: integer('tracked_topic_id').notNull(),
     telegram_id: bigintString('telegram_id')
       .notNull()
       .references(() => users.telegram_id),
@@ -102,6 +103,11 @@ export const trackedTopicsUsers = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
+    foreignKey({
+      columns: [table.telegram_id, table.tracked_topic_id],
+      foreignColumns: [trackedTopics.telegram_id, trackedTopics.topic_id],
+      name: 'tracked_topics_users_tracked_topic_fk',
+    }).onDelete('cascade'),
     index('tracked_topics_users_telegram_id_idx').on(table.telegram_id),
     index('tracked_topics_users_tracked_topic_id_idx').on(table.tracked_topic_id),
     uniqueIndex('tracked_topics_users_chat_topic_user_unique').on(
@@ -122,7 +128,9 @@ export const ignoredTopics = pgTable(
     post_id: integer('post_id')
       .notNull()
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
-    ignoring: bigintString('ignoring').array().notNull(),
+    telegram_id: bigintString('telegram_id')
+      .notNull()
+      .references(() => users.telegram_id),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
       .defaultNow()
@@ -130,8 +138,8 @@ export const ignoredTopics = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    uniqueIndex('UQ_6860d28700870a89f3a8736ecad').on(table.topic_id),
-    uniqueIndex('UQ_a21062042bdab5862783d4a66d2').on(table.post_id),
+    uniqueIndex('ignored_topics_telegram_id_topic_id_idx').on(table.telegram_id, table.topic_id),
+    index('ignored_topics_topic_id_idx').on(table.topic_id),
   ],
 );
 

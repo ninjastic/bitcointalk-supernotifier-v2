@@ -14,8 +14,6 @@ export function getRedisConfig(): RedisConfig {
   };
 }
 
-export const redisConfig: RedisConfig = getRedisConfig();
-
 export interface SaveManyData {
   key: string;
   value: unknown;
@@ -116,38 +114,9 @@ export class RedisCache {
     return Array.from(keys);
   }
 
-  public async recoverByPrefix<T>(prefix: string): Promise<T[]> {
-    const keys = await this.scanKeys(prefix);
-
-    if (keys.length === 0) {
-      return [];
-    }
-
-    const values: T[] = [];
-
-    for (let i = 0; i < keys.length; i += PIPELINE_CHUNK_SIZE) {
-      const pipeline = this.client.pipeline();
-
-      keys.slice(i, i + PIPELINE_CHUNK_SIZE).forEach((key) => {
-        pipeline.get(key);
-      });
-
-      const result = await pipeline.exec();
-
-      result?.forEach((res) => {
-        if (res[0] || typeof res[1] !== 'string') {
-          return;
-        }
-        const parsed = JSON.parse(res[1]) as T;
-        if (parsed !== null) {
-          values.push(parsed);
-        }
-      });
-    }
-
-    return values;
+  public getClient(): Redis {
+    return this.client;
   }
-
   public async invalidate(key: string): Promise<void> {
     await this.client.del(key);
   }
@@ -176,7 +145,6 @@ export class RedisCache {
 }
 
 let defaultCache: RedisCache | undefined;
-let rawRedisClient: Redis | undefined;
 
 function getDefaultCache(): RedisCache {
   if (!defaultCache) {
@@ -186,10 +154,7 @@ function getDefaultCache(): RedisCache {
 }
 
 export function getRedisClient(): Redis {
-  if (!rawRedisClient) {
-    rawRedisClient = new Redis(getRedisConfig());
-  }
-  return rawRedisClient;
+  return getDefaultCache().getClient();
 }
 
 export const cache = {
@@ -198,22 +163,12 @@ export const cache = {
   saveMany: (values: SaveManyData[]) => getDefaultCache().saveMany(values),
   recover: <T>(key: string) => getDefaultCache().recover<T>(key),
   recoverMany: <T>(keys: string[]) => getDefaultCache().recoverMany<T>(keys),
-  recoverByPrefix: <T>(prefix: string) => getDefaultCache().recoverByPrefix<T>(prefix),
   invalidate: (key: string) => getDefaultCache().invalidate(key),
   invalidateByPrefix: (prefix: string) => getDefaultCache().invalidateByPrefix(prefix),
 };
 
 export async function closeCache(): Promise<void> {
-  const tasks: Promise<unknown>[] = [];
-  if (defaultCache) {
-    const instance = defaultCache;
-    defaultCache = undefined;
-    tasks.push(instance.close());
-  }
-  if (rawRedisClient) {
-    const client = rawRedisClient;
-    rawRedisClient = undefined;
-    tasks.push(client.quit());
-  }
-  await Promise.all(tasks);
+  const instance = defaultCache;
+  defaultCache = undefined;
+  await instance?.close();
 }

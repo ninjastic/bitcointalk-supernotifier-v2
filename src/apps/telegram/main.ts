@@ -35,7 +35,14 @@ async function main() {
     },
     sendMentionNotification: async (job) => {
       const { user, post, mentionType } = job.data;
-      await sendMentionNotification({ bot, job, user, post, mentionType });
+      await sendMentionNotification({
+        postLength: user.post_length ?? 150,
+        bot,
+        job,
+        user,
+        post,
+        mentionType,
+      });
     },
     sendMeritNotification: async (job) => {
       const { merit, user, scrapedPostTitle = null } = job.data;
@@ -49,7 +56,13 @@ async function main() {
     },
     sendTopicTrackingNotification: async (job) => {
       const { post, user } = job.data;
-      await sendTrackedTopicNotification({ bot, job, telegramId: user.telegram_id, post });
+      await sendTrackedTopicNotification({
+        postLength: user.post_length ?? 150,
+        bot,
+        job,
+        telegramId: user.telegram_id,
+        post,
+      });
     },
     sendRemovedTopicNotification: async (job) => {
       const { postsDeleted, user, modLog } = job.data;
@@ -64,6 +77,7 @@ async function main() {
     sendPhraseTrackingNotification: async (job) => {
       const { post, user, trackedPhrase } = job.data;
       await sendTrackedPhraseNotification({
+        postLength: user.post_length ?? 150,
         bot,
         job,
         telegramId: user.telegram_id,
@@ -74,6 +88,7 @@ async function main() {
     sendTrackedBoardNotification: async (job) => {
       const { post, user, trackedBoard } = job.data;
       await sendTrackedBoardNotification({
+        postLength: user.post_length ?? 150,
         bot,
         job,
         telegramId: user.telegram_id,
@@ -84,6 +99,7 @@ async function main() {
     sendTrackedUserNotification: async (job) => {
       const { post, user, isTopic } = job.data;
       await sendTrackedUserNotification({
+        postLength: user.post_length ?? 150,
         bot,
         job,
         telegramId: user.telegram_id,
@@ -94,6 +110,7 @@ async function main() {
     sendAdvancedMatchNotification: async (job) => {
       const { post, user, advancedMatch } = job.data;
       await sendAdvancedMatchNotification({
+        postLength: user.post_length ?? 150,
         bot,
         job,
         telegramId: user.telegram_id,

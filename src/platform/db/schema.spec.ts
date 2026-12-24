@@ -21,8 +21,8 @@ const EXPECTED_TABLES: Record<string, string[]> = {
   ],
   boards: ['id', 'board_id', 'name', 'parent_id', 'created_at', 'updated_at'],
   ignored_boards: ['id', 'telegram_id', 'board_id', 'created_at', 'updated_at'],
-  ignored_topics: ['id', 'topic_id', 'post_id', 'ignoring', 'created_at', 'updated_at'],
-  ignored_users: ['id', 'username', 'ignoring', 'created_at', 'updated_at'],
+  ignored_topics: ['id', 'topic_id', 'post_id', 'telegram_id', 'created_at', 'updated_at'],
+  ignored_users: ['id', 'username', 'telegram_id', 'created_at', 'updated_at'],
   merits: [
     'id',
     'amount',
@@ -106,7 +106,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
   topics_missing: ['id', 'verified_at'],
   tracked_boards: ['id', 'board_id', 'telegram_id', 'created_at', 'updated_at'],
   tracked_phrases: ['id', 'phrase', 'telegram_id', 'created_at', 'updated_at'],
-  tracked_topics: ['id', 'topic_id', 'post_id', 'tracking', 'created_at', 'updated_at'],
+  tracked_topics: ['id', 'topic_id', 'post_id', 'telegram_id', 'created_at', 'updated_at'],
   tracked_topics_users: [
     'id',
     'tracked_topic_id',
@@ -133,6 +133,8 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'enable_only_direct_mentions',
     'enable_ignore_nested_quotes',
     'enable_new_notifications',
+    'post_length',
+    'min_tracked_board_posts',
     'enable_topics',
   ],
 };

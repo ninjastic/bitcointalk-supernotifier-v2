@@ -54,6 +54,6 @@ export default interface ISession {
   selectedTrackedPhraseId?: string | null;
   selectedTrackedTopicId?: number | null;
   selectedTrackedTopicUser?: string | null;
-  selectedIgnoredTopicPostId?: number | null;
+  selectedIgnoredTopicId?: number | null;
   selectedIgnoredUser?: string | null;
 }

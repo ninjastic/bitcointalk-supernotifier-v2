@@ -57,6 +57,8 @@ function makeUser(overrides: Partial<User> = {}): User {
     enable_ignore_nested_quotes: false,
     enable_new_notifications: false,
     enable_topics: false,
+    post_length: 150,
+    min_tracked_board_posts: 1,
     ...overrides,
   };
 }
@@ -79,9 +81,7 @@ function makeInput(overrides: Partial<ExplainEvaluationInput> = {}): ExplainEval
     trackedBoard: null,
     trackedBoardChecks: null,
     trackedPhrases: [],
-    cachedTrackedPhrases: null,
     advancedMatches: [],
-    cachedAdvancedMatches: null,
     delivery: {
       dedupeKey: `post-${user.telegram_id}-${post.post_id}`,
       notification: null,
@@ -93,6 +93,32 @@ function makeInput(overrides: Partial<ExplainEvaluationInput> = {}): ExplainEval
 }
 
 describe('evaluatePostForUser', () => {
+  test('uses the user board threshold inclusively for topic openers', () => {
+    const input = makeInput({
+      user: makeUser({ min_tracked_board_posts: 12 }),
+      topic: makeTopic({ post_id: 1001 }),
+      trackedBoard: {
+        id: 'board',
+        board_id: 1,
+        telegram_id: '9001',
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+      trackedBoardChecks: {
+        authorTotalPosts: 11,
+        authorDuplicateTitle: false,
+        isPotentialSpam: false,
+        isTopicMoved: false,
+      },
+    });
+    const board = () =>
+      evaluatePostForUser(input).matchers.find((m) => m.type === NotificationType.TRACKED_BOARD);
+    expect(board()?.status).toBe('suppressed');
+    expect(board()?.reasons.join(' ')).toContain('minPosts=12');
+    input.trackedBoardChecks.authorTotalPosts = 12;
+    expect(board()?.status).toBe('would_notify');
+  });
+
   test('returns delivered verdict when notification receipt exists and notes priority diff', () => {
     const result = evaluatePostForUser(
       makeInput({
@@ -230,7 +256,7 @@ describe('evaluatePostForUser', () => {
           {
             id: 'iu-1',
             username: 'Alice',
-            ignoring: ['9001'],
+            telegram_id: '9001',
             created_at: new Date(),
             updated_at: new Date(),
           },
@@ -240,7 +266,7 @@ describe('evaluatePostForUser', () => {
             id: 'it-1',
             topic_id: 500,
             post_id: 999,
-            ignoring: ['9001'],
+            telegram_id: '9001',
             created_at: new Date(),
             updated_at: new Date(),
           },
@@ -266,7 +292,7 @@ describe('evaluatePostForUser', () => {
           id: 'tt-1',
           topic_id: 500,
           post_id: 999,
-          tracking: ['9001'],
+          telegram_id: '9001',
           created_at: new Date(),
           updated_at: new Date(),
         },
@@ -293,7 +319,7 @@ describe('evaluatePostForUser', () => {
           id: 'tt-1',
           topic_id: 500,
           post_id: 999,
-          tracking: ['9001'],
+          telegram_id: '9001',
           created_at: new Date(),
           updated_at: new Date(),
         },
@@ -326,7 +352,7 @@ describe('evaluatePostForUser', () => {
     expect(userMatcher?.reasons.join(' ')).toContain('only_topics=true');
   });
 
-  test('detects tracked phrase and advanced match cache drift, priority dedupe, and >3h scrape lag', () => {
+  test('detects tracked phrase and advanced matches, priority dedupe, and >3h scrape lag', () => {
     const date = new Date('2026-12-24T08:00:00.000Z');
     const result = evaluatePostForUser(
       makeInput({
@@ -345,7 +371,6 @@ describe('evaluatePostForUser', () => {
             updated_at: new Date(),
           },
         ],
-        cachedTrackedPhrases: [],
         advancedMatches: [
           {
             id: 'am-1',
@@ -370,15 +395,12 @@ describe('evaluatePostForUser', () => {
             topics: [],
           },
         ],
-        cachedAdvancedMatches: [],
       }),
     );
 
     expect(result.verdict.status).toBe('would_notify_not_sent');
     expect(result.priority.winner).toBe(NotificationType.POST_MENTION);
     expect(result.ingestion.exceededThreeHourWindowAtScrape).toBe(true);
-    expect(result.cacheDrift.missingPhraseIds).toEqual(['tp-1']);
-    expect(result.cacheDrift.missingAdvancedMatchIds).toEqual(['am-1', 'am-2']);
     expect(result.verdict.likelyCauses.join(' ')).toContain('>3h');
 
     const amMatcher = result.matchers.find((m) => m.type === NotificationType.ADVANCED_MATCH);

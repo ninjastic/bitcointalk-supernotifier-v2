@@ -101,45 +101,12 @@ export function ExplainMeritView({
 export function ExplainPostView({
   evaluation,
   onToast,
-  onFlushCache,
 }: {
   evaluation: NonNullable<ExplainPostNotificationResponse['evaluation']>;
   onToast: ToastFn;
-  onFlushCache: (key: 'trackedPhrases' | 'advancedMatches') => void;
 }) {
-  const driftBanners: Array<{
-    key: 'trackedPhrases' | 'advancedMatches';
-    count: number;
-    message: string;
-    buttonLabel: string;
-  }> = [
-    {
-      key: 'trackedPhrases',
-      count: evaluation.cacheDrift.missingPhraseIds.length,
-      message: `Tracked phrases cache drift: ${evaluation.cacheDrift.missingPhraseIds.length} DB phrase(s) missing in Redis.`,
-      buttonLabel: 'Flush Phrase Cache',
-    },
-    {
-      key: 'advancedMatches',
-      count: evaluation.cacheDrift.missingAdvancedMatchIds.length,
-      message: `Advanced matches cache drift: ${evaluation.cacheDrift.missingAdvancedMatchIds.length} DB rule(s) missing in Redis.`,
-      buttonLabel: 'Flush Advanced Cache',
-    },
-  ];
-
   return (
     <>
-      {driftBanners
-        .filter((banner) => banner.count > 0)
-        .map((banner) => (
-          <div key={banner.key} class="error-box">
-            <span>{banner.message}</span>
-            <button type="button" class="btn sm warn" onClick={() => onFlushCache(banner.key)}>
-              {banner.buttonLabel}
-            </button>
-          </div>
-        ))}
-
       <div class="grid grid-3">
         <div class="card">
           <div class="card-title">
@@ -223,7 +190,6 @@ export function ExplainPostView({
           </dl>
         </div>
       </div>
-
       <div class="card section-gap">
         <div class="card-title">
           <span>4. Matchers Evaluation</span>
@@ -267,7 +233,6 @@ export function ExplainPostView({
           </table>
         </div>
       </div>
-
       <div class="card section-gap">
         <div class="card-title">
           <span>5. Delivery Evidence</span>

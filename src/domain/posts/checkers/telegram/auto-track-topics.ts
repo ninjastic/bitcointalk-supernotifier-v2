@@ -1,3 +1,4 @@
+import { evaluateAutoTrackRule } from '../rules';
 import type { TopicWithPost } from '##/domain/posts/topics';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
@@ -19,6 +20,12 @@ function processTopic(topic: TopicWithPost, context: CheckerContext): Result[] {
 
   for (const user of matchingUsers) {
     try {
+      const post = topic.post;
+      if (
+        evaluateAutoTrackRule({ post, user, ignoreIndex: context.ignoreIndex, isTopicOp: true })
+          .status !== 'would_notify'
+      )
+        continue;
       data.push({
         userId: user.id,
         type: NotificationType.AUTO_TRACK_TOPIC_REQUEST,

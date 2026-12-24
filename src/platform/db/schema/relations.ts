@@ -18,9 +18,12 @@ import {
   trackedTopicsUsers,
   trackedUsers,
 } from './tracking';
-import { notificationApiKeys, users } from './users';
+import { ignoredUsers, notificationApiKeys, users } from './users';
 
 export const usersRelations = relations(users, ({ many }) => ({
+  trackedTopics: many(trackedTopics),
+  ignoredTopics: many(ignoredTopics),
+  ignoredUsers: many(ignoredUsers),
   notificationApiKeys: many(notificationApiKeys),
   notifications: many(notifications),
   trackedBoards: many(trackedBoards),
@@ -120,6 +123,7 @@ export const ignoredBoardsRelations = relations(ignoredBoards, ({ one }) => ({
 }));
 
 export const trackedTopicsRelations = relations(trackedTopics, ({ one, many }) => ({
+  user: one(users, { fields: [trackedTopics.telegram_id], references: [users.telegram_id] }),
   post: one(posts, {
     fields: [trackedTopics.post_id],
     references: [posts.post_id],
@@ -129,8 +133,8 @@ export const trackedTopicsRelations = relations(trackedTopics, ({ one, many }) =
 
 export const trackedTopicsUsersRelations = relations(trackedTopicsUsers, ({ one }) => ({
   trackedTopic: one(trackedTopics, {
-    fields: [trackedTopicsUsers.tracked_topic_id],
-    references: [trackedTopics.topic_id],
+    fields: [trackedTopicsUsers.telegram_id, trackedTopicsUsers.tracked_topic_id],
+    references: [trackedTopics.telegram_id, trackedTopics.topic_id],
   }),
   user: one(users, {
     fields: [trackedTopicsUsers.telegram_id],
@@ -139,6 +143,7 @@ export const trackedTopicsUsersRelations = relations(trackedTopicsUsers, ({ one 
 }));
 
 export const ignoredTopicsRelations = relations(ignoredTopics, ({ one }) => ({
+  user: one(users, { fields: [ignoredTopics.telegram_id], references: [users.telegram_id] }),
   post: one(posts, {
     fields: [ignoredTopics.post_id],
     references: [posts.post_id],
@@ -196,4 +201,8 @@ export const advancedMatchTopicsRelations = relations(advancedMatchTopics, ({ on
     fields: [advancedMatchTopics.topic_id],
     references: [topics.topic_id],
   }),
+}));
+
+export const ignoredUsersRelations = relations(ignoredUsers, ({ one }) => ({
+  user: one(users, { fields: [ignoredUsers.telegram_id], references: [users.telegram_id] }),
 }));

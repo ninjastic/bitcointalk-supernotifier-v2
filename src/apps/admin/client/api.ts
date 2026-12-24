@@ -164,14 +164,14 @@ export function postJson<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export function confirmFlushCache(options: {
-  key: 'trackedPhrases' | 'advancedMatches' | 'apiMeta';
+  key: 'apiMeta';
   onConfirm: (modal: ConfirmModalState) => void;
   onToast: ToastFn;
   onFlushed: () => void;
 }): void {
   options.onConfirm({
     title: 'Flush Redis Cache',
-    message: `Delete Redis key for "${options.key}"? The checker will reload fresh data from PostgreSQL on the next tick.`,
+    message: `Delete Redis key for "${options.key}"?`,
     confirmLabel: 'Flush Cache',
     onConfirm: async () => {
       try {

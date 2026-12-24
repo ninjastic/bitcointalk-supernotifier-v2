@@ -150,8 +150,7 @@ describe('admin Bun.serve app', () => {
         }),
         getCacheStatus: async () => ({
           checkedAt: '2026-12-24T12:00:00.000Z',
-          entries: [],
-          rescrapeSchedulesCount: 0,
+          entries: [{ key: 'apiMeta', redisKey: 'apiMeta', exists: true, ttlSeconds: 30 }],
           redis: { usedMemoryHuman: '1M', connectedClients: 2 },
         }),
         invalidateCache: async (key) => ({ ok: true as const, key, redisKey: `mock:${key}` }),
@@ -394,13 +393,14 @@ describe('admin Bun.serve app', () => {
 
     expect((await fetch(`${baseUrl}/api/system/cache`)).status).toBe(200);
     expect(
-      (await fetch(`${baseUrl}/api/system/cache/invalidKey/invalidate`, { method: 'POST' })).status,
+      (await fetch(`${baseUrl}/api/system/cache/trackedPhrases/invalidate`, { method: 'POST' }))
+        .status,
     ).toBe(400);
     expect(
       await (
-        await fetch(`${baseUrl}/api/system/cache/trackedPhrases/invalidate`, { method: 'POST' })
+        await fetch(`${baseUrl}/api/system/cache/apiMeta/invalidate`, { method: 'POST' })
       ).json(),
-    ).toEqual({ ok: true, key: 'trackedPhrases', redisKey: 'mock:trackedPhrases' });
+    ).toEqual({ ok: true, key: 'apiMeta', redisKey: 'mock:apiMeta' });
 
     expect((await fetch(`${baseUrl}/api/queues/telegram/jobs/missing`)).status).toBe(404);
     expect((await fetch(`${baseUrl}/api/queues/telegram/jobs/post-1-2`)).status).toBe(200);

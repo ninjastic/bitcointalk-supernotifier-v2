@@ -1,22 +1,17 @@
 import type { NewPost, NewPostVersion, PostVersion } from '##/platform/db/types';
 
 import { load } from 'cheerio';
-import { addMinutes, format, isBefore } from 'date-fns';
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { addMinutes, format, subDays } from 'date-fns';
+import { and, desc, eq, gte, isNotNull, sql } from 'drizzle-orm';
 
-import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { posts, postsVersions } from '##/platform/db/schema';
 import logger from '##/platform/logger';
-import { addForumScraperJob } from '##/platform/queues/forum-scraper';
+import { addForumScraperJob, getForumScraperQueue } from '##/platform/queues/forum-scraper';
 
 import { getPost } from './posts';
 
-export interface RescrapeSchedule {
-  time: number;
-  post_id: number;
-  topic_id?: number;
-}
+export const RESCRAPE_DELAY_MINUTES = [5, 30, 60 * 24 * 7] as const;
 
 export type ScrapedPostInput = NewPost & { edited?: Date | null };
 
@@ -79,7 +74,7 @@ export async function markTopicPostsDeleted(topicId: number): Promise<PostVersio
     const rows = await tx
       .select({ post_id: posts.post_id })
       .from(posts)
-      .where(eq(posts.topic_id, topicId));
+      .where(and(eq(posts.topic_id, topicId), gte(posts.date, subDays(new Date(), 8))));
     const result = await tx.execute<PostVersion>(sql`
       INSERT INTO posts_versions (post_id, deleted, checked)
       SELECT p.post_id, true, true FROM posts p
@@ -89,16 +84,10 @@ export async function markTopicPostsDeleted(topicId: number): Promise<PostVersio
         )
       RETURNING *
     `);
-    return { ids: new Set(rows.map((row) => row.post_id)), inserted: result.rows };
+    return { ids: rows.map((row) => row.post_id), inserted: result.rows };
   });
 
-  // Scan once for the whole topic, including legacy schedules without a topic ID.
-  if (ids.size) {
-    const schedules = await cache.recoverByPrefix<RescrapeSchedule>('rescrapePost:*');
-    for (const schedule of schedules) {
-      if (ids.has(schedule.post_id)) await deleteScheduledPostRescrape(schedule);
-    }
-  }
+  await cancelScheduledPostRescrapes(ids);
   return inserted;
 }
 
@@ -201,43 +190,47 @@ export async function generatePostNewEditedVersion(
   return newPostVersion;
 }
 
-export async function schedulePostRescrape(
+function rescrapeJobId(postId: number, minutes: number) {
+  return `rescrape-${postId}-${minutes}m`;
+}
+
+export async function enqueuePostRescrape(
   postId: number,
   topicId: number,
   minutes: number,
-  from = new Date(),
-): Promise<void> {
-  const dateUnix = addMinutes(from, minutes).getTime();
-  const rescrapeKey = `rescrapePost:${postId}:${dateUnix}`;
-  await cache.save(rescrapeKey, {
-    time: dateUnix,
-    topic_id: topicId,
-    post_id: postId,
+  dueAt: number,
+) {
+  await addForumScraperJob('scrapePostForChanges', { post_id: postId, topic_id: topicId }, false, {
+    jobId: rescrapeJobId(postId, minutes),
+    delay: Math.max(0, dueAt - Date.now()),
   });
 }
 
-export async function getScheduledPostRescrapes(): Promise<RescrapeSchedule[]> {
-  const schedules = await cache.recoverByPrefix<RescrapeSchedule>('rescrapePost:*');
-  return schedules.toSorted((a, b) => a.time - b.time);
+export async function schedulePostRescrapes(postId: number, topicId: number, from = new Date()) {
+  await Promise.all(
+    RESCRAPE_DELAY_MINUTES.map((minutes) =>
+      enqueuePostRescrape(postId, topicId, minutes, addMinutes(from, minutes).getTime()),
+    ),
+  );
 }
 
-export async function deleteScheduledPostRescrape(schedule: RescrapeSchedule): Promise<void> {
-  await cache.invalidate(`rescrapePost:${schedule.post_id}:${schedule.time}`);
-}
-
-export async function checkPostRescrapeSchedules(): Promise<void> {
-  const schedules = await getScheduledPostRescrapes();
-
-  const dueSchedules = schedules.filter((job) => isBefore(job.time, Date.now()));
-
-  for (const schedule of dueSchedules) {
-    const newJob = await addForumScraperJob('scrapePostForChanges', {
-      post_id: schedule.post_id,
-      topic_id: schedule.topic_id,
-    });
-
-    if (newJob) {
-      await deleteScheduledPostRescrape(schedule);
-    }
+export async function cancelScheduledPostRescrapes(postIds: number[]) {
+  if (!postIds.length) return;
+  const queue = getForumScraperQueue();
+  for (const postId of postIds) {
+    await Promise.all(
+      RESCRAPE_DELAY_MINUTES.map(async (minutes) => {
+        const jobId = rescrapeJobId(postId, minutes);
+        try {
+          const job = await queue.getJob(jobId);
+          if (!job) return;
+          const state = await job.getState();
+          if (state === 'delayed' || state === 'waiting') await job.remove();
+        } catch (error) {
+          // A worker can claim the job after getState. Deletion is already durable.
+          logger.warn({ error, jobId }, 'Could not cancel scheduled post rescrape');
+        }
+      }),
+    );
   }
 }

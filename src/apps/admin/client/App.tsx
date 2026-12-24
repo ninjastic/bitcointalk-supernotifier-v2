@@ -303,7 +303,6 @@ export function App() {
             initialUser={route.explainUser}
             refreshKey={refreshKey}
             onToast={pushToast}
-            onConfirm={setConfirmModal}
           />
         )}
         {route.tab === 'queues' && (

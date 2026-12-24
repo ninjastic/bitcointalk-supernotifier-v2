@@ -1,10 +1,7 @@
 import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
 
-import {
-  getIgnoredUsersByTelegramIdCached,
-  removeIgnoredUser,
-} from '##/domain/users/ignored-users';
+import { findIgnoredUsersByTelegramId, removeIgnoredUser } from '##/domain/users/ignored-users';
 
 import { offerUndo } from '../callbacks/handle-undo';
 import type IMenuContext from '../types/IMenuContext';
@@ -17,7 +14,7 @@ export const IGNORED_USERS_MENU_HTML =
 async function getSelectedIgnoredUser(ctx: IMenuContext) {
   const selected = ctx.session.selectedIgnoredUser;
   if (!selected) return undefined;
-  const ignoredUsers = await getIgnoredUsersByTelegramIdCached(String(ctx.chat.id));
+  const ignoredUsers = await findIgnoredUsersByTelegramId(String(ctx.chat.id));
   return ignoredUsers.find(
     (ignoredUser) => ignoredUser.id === selected || ignoredUser.username === selected,
   );
@@ -80,7 +77,7 @@ const ignoredUsersMenuInfoMenu = new Menu<IMenuContext>('iui')
 
 const ignoredUsersMenu = new Menu<IMenuContext>('ium')
   .dynamic(async (ctx, range) => {
-    const choices = await getIgnoredUsersByTelegramIdCached(String(ctx.chat.id));
+    const choices = await findIgnoredUsersByTelegramId(String(ctx.chat.id));
     const totalPages = Math.max(1, Math.ceil(choices.length / 10));
     const page = clampPage(ctx.session.page, totalPages);
     ctx.session.page = page;

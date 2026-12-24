@@ -58,34 +58,9 @@ describe('RedisCache', () => {
     expect(await provider.recoverMany(['a', 'b', 'c', 'd'])).toEqual([false, null, null, 42]);
   });
 
-  test('recoverByPrefix uses SCAN across cursors, dedupes keys and parses values', async () => {
-    mockClient.scan
-      .mockResolvedValueOnce(['5', ['a', 'b']])
-      .mockResolvedValueOnce(['0', ['b', 'c']]);
-
-    const pipeline = makePipeline([
-      [null, JSON.stringify({ n: 1 })],
-      [new Error('boom'), null],
-      [null, null],
-    ]);
-    mockClient.pipeline.mockReturnValue(pipeline);
-
-    const result = await provider.recoverByPrefix<{ n: number }>('prefix:*');
-
-    expect(mockClient.keys).not.toHaveBeenCalled();
-    expect(mockClient.scan).toHaveBeenNthCalledWith(1, '0', 'MATCH', 'prefix:*', 'COUNT', 200);
-    expect(mockClient.scan).toHaveBeenNthCalledWith(2, '5', 'MATCH', 'prefix:*', 'COUNT', 200);
-    expect(pipeline.get).toHaveBeenCalledTimes(3);
-    expect(result).toEqual([{ n: 1 }]);
+  test('exposes the same client', () => {
+    expect(provider.getClient()).toBe(mockClient as unknown as RedisClient);
   });
-
-  test('recoverByPrefix returns [] without a pipeline when nothing matches', async () => {
-    mockClient.scan.mockResolvedValueOnce(['0', []]);
-
-    expect(await provider.recoverByPrefix('none:*')).toEqual([]);
-    expect(mockClient.pipeline).not.toHaveBeenCalled();
-  });
-
   test('invalidateByPrefix skips the pipeline when nothing matches', async () => {
     mockClient.scan.mockResolvedValueOnce(['0', []]);
 

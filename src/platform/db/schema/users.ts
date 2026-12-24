@@ -36,6 +36,8 @@ export const users = pgTable(
     enable_only_direct_mentions: boolean('enable_only_direct_mentions').default(false).notNull(),
     enable_ignore_nested_quotes: boolean('enable_ignore_nested_quotes').default(false).notNull(),
     enable_new_notifications: boolean('enable_new_notifications').default(false).notNull(),
+    post_length: integer('post_length').default(150).notNull(),
+    min_tracked_board_posts: integer('min_tracked_board_posts').default(1).notNull(),
     enable_topics: boolean('enable_topics').default(false).notNull(),
   },
   (table) => [uniqueIndex('uq_telegram_id').on(table.telegram_id)],
@@ -48,14 +50,21 @@ export const ignoredUsers = pgTable(
       .default(sql`uuid_generate_v4()`)
       .primaryKey(),
     username: varchar('username').notNull(),
-    ignoring: bigintString('ignoring').array().notNull(),
+    telegram_id: bigintString('telegram_id')
+      .notNull()
+      .references(() => users.telegram_id),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
       .defaultNow()
       .notNull()
       .$onUpdate(() => new Date()),
   },
-  (table) => [uniqueIndex('UQ_70edff289c63c3549dec7350afa').on(table.username)],
+  (table) => [
+    uniqueIndex('ignored_users_telegram_id_username_idx').on(
+      table.telegram_id,
+      sql`lower(btrim(${table.username}))`,
+    ),
+  ],
 );
 
 export const notificationApiKeys = pgTable(

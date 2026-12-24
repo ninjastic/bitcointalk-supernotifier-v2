@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 
-import { CHECKER_ADVANCED_MATCHES_CACHE } from '##/domain/tracking/advanced-matches';
-import {
-  findTrackedPhraseById,
-  removeTrackedPhrase,
-  TRACKED_PHRASES_CACHE,
-} from '##/domain/tracking/tracked-phrases';
+import { findTrackedPhraseById, removeTrackedPhrase } from '##/domain/tracking/tracked-phrases';
 import { findPostByTrackedTopic } from '##/domain/tracking/tracked-topics';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
@@ -18,11 +13,8 @@ afterEach(() => {
 });
 
 describe('hardResetUser', () => {
-  test('invalidates only real cache keys plus deleted match IDs', async () => {
-    const execute = jest
-      .fn()
-      .mockResolvedValueOnce({ rows: [{ id: 'm1' }, { id: 'm2' }] })
-      .mockResolvedValue({ rows: [] });
+  test('invalidates only the merit counter', async () => {
+    const execute = jest.fn().mockResolvedValue({ rows: [] });
     jest
       .spyOn(db, 'transaction')
       .mockImplementation(async (fn) => fn({ execute } as unknown as Parameters<typeof fn>[0]));
@@ -33,27 +25,8 @@ describe('hardResetUser', () => {
 
     expect(execute).toHaveBeenCalledTimes(13);
     const keys = invalidate.mock.calls.map(([key]) => key);
-    expect(keys).not.toContain('trackedTopics');
-    expect(keys).not.toContain('ignoredTopics');
-    expect(keys).not.toContain('ignoredUsers');
-    expect(keys).not.toContain('advancedMatches');
-    expect(keys).toEqual(
-      expect.arrayContaining([
-        CHECKER_ADVANCED_MATCHES_CACHE,
-        TRACKED_PHRASES_CACHE,
-        'meritCount:701',
-        '701:minTrackedBoardAuthorPostCount',
-        '701:postLength',
-        'advancedMatches:701',
-        `${TRACKED_PHRASES_CACHE}:701`,
-        'trackedTopics:701',
-        'ignoredTopics:701',
-        'ignoredUsers:701',
-        'advancedMatches:id:m1',
-        'advancedMatches:id:m2',
-      ]),
-    );
-    expect(invalidateByPrefix).toHaveBeenCalledWith('trackedTopics:701:*');
+    expect(keys).toEqual(['meritCount:701']);
+    expect(invalidateByPrefix).not.toHaveBeenCalled();
   });
 });
 
@@ -74,7 +47,7 @@ describe('single-roundtrip mutations and cache guards', () => {
     expect(selectSpy).not.toHaveBeenCalled();
   });
 
-  test('removeTrackedPhrase skips SELECT, throws when missing, and invalidates deleted row keys', async () => {
+  test('removeTrackedPhrase skips SELECT, throws when missing, without invalidating Redis', async () => {
     const selectSpy = jest.spyOn(db, 'select');
     const invalidate = jest.spyOn(cache, 'invalidate').mockResolvedValue();
     const returning = jest
@@ -91,10 +64,8 @@ describe('single-roundtrip mutations and cache guards', () => {
 
     const deleted = await removeTrackedPhrase('p1', '701');
     expect(deleted.id).toBe('p1');
+    expect(invalidate).not.toHaveBeenCalled();
     expect(selectSpy).not.toHaveBeenCalled();
-    expect(invalidate).toHaveBeenCalledWith(`${TRACKED_PHRASES_CACHE}:701`);
-    expect(invalidate).toHaveBeenCalledWith(`${TRACKED_PHRASES_CACHE}:p1`);
-    expect(invalidate).toHaveBeenCalledWith(TRACKED_PHRASES_CACHE);
   });
 
   test('findTrackedPhraseById and findPostByTrackedTopic do not cache undefined', async () => {

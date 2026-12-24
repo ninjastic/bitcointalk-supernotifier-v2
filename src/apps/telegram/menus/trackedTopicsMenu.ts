@@ -5,8 +5,8 @@ import { format } from 'date-fns';
 import {
   deleteTrackedTopicUser,
   findPostByTrackedTopic,
-  findTrackedTopicUsersCached,
-  getTrackedTopicsByTelegramIdCached,
+  findTrackedTopicUsers,
+  findTrackedTopicsByTelegramId,
   removeTrackedTopic,
 } from '##/domain/tracking/tracked-topics';
 
@@ -27,9 +27,9 @@ async function trackedTopicInfoHtml(ctx: IMenuContext): Promise<string | null> {
   const topicId = ctx.session.selectedTrackedTopicId;
   const post = await getTopicInfo(topicId);
   if (!post || topicId == null) return null;
-  const users = await findTrackedTopicUsersCached({
+  const users = await findTrackedTopicUsers({
     telegram_id: String(ctx.chat.id),
-    topic_id: topicId,
+    tracked_topic_id: topicId,
   });
   const usersMessage = users.reduce(
     (p, c, i) =>
@@ -81,9 +81,9 @@ const confirmRemoveTrackedTopicUser = new Menu<IMenuContext>('ttur')
       return;
     }
 
-    const trackedTopicUser = await findTrackedTopicUsersCached({
+    const trackedTopicUser = await findTrackedTopicUsers({
       telegram_id: String(ctx.chat.id),
-      topic_id: topicId,
+      tracked_topic_id: topicId,
       username,
     });
     const entry = trackedTopicUser[0];
@@ -138,9 +138,9 @@ export const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
   .dynamic(async (ctx, range) => {
     const topicId = ctx.session.selectedTrackedTopicId;
     if (topicId == null) return;
-    const users = await findTrackedTopicUsersCached({
+    const users = await findTrackedTopicUsers({
       telegram_id: String(ctx.chat.id),
-      topic_id: topicId,
+      tracked_topic_id: topicId,
     });
     const totalPages = Math.max(1, Math.ceil(users.length / 5));
     const page = clampPage(ctx.session.page, totalPages);
@@ -199,7 +199,12 @@ const confirmRemoveTrackedTopicMenu = new Menu<IMenuContext>('ttr')
       removed &&
         offerUndo(
           ctx,
-          { kind: 'topic', topic_id: removed.topic_id },
+          {
+            kind: 'topic',
+            topic_id: removed.topic_id,
+            post_id: removed.post_id,
+            authors: removed.authors,
+          },
           removed.post?.title ?? String(removed.topic_id),
         ),
     ]);
@@ -260,10 +265,10 @@ const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
 
 const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
   .dynamic(async (ctx, range) => {
-    const trackedTopics = (await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id))).filter(
+    const trackedTopics = (await findTrackedTopicsByTelegramId(String(ctx.chat.id))).filter(
       (topic) => Boolean(topic.post),
     );
-    const trackedTopicUsers = await findTrackedTopicUsersCached({
+    const trackedTopicUsers = await findTrackedTopicUsers({
       telegram_id: String(ctx.chat.id),
     });
     const search = ctx.session.trackedTopicsSearch?.trim().toLowerCase() ?? '';
@@ -315,7 +320,7 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     });
   })
   .dynamic(async (ctx, range) => {
-    const trackedTopics = await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id));
+    const trackedTopics = await findTrackedTopicsByTelegramId(String(ctx.chat.id));
 
     if (!trackedTopics.length) return;
 

@@ -1,3 +1,5 @@
+import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
+import { IGNORE_POLICIES, evaluateTrackedBoardRule } from '../rules';
 import type { TopicWithPost } from '##/domain/posts/topics';
 import type { Board, Post } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
@@ -6,10 +8,8 @@ import { subDays } from 'date-fns';
 import { and, count, eq, gte, ne, sql } from 'drizzle-orm';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { posts, topics } from '##/platform/db/schema';
-import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 
 import type { CheckerContext } from './prepared-checker-data';
 
@@ -65,11 +65,10 @@ export interface TrackedBoardTopicChecks {
 }
 
 export async function fetchTrackedBoardTopicChecks(post: Post): Promise<TrackedBoardTopicChecks> {
-  const [stats, isPotentialSpam, isTopicMoved] = await Promise.all([
-    authorPostStats(post),
-    checkPotentialSpam(post),
-    checkIsTopicMoved(post),
-  ]);
+  const stats = await authorPostStats(post);
+  const duplicate = stats.total < 10 && stats.duplicate;
+  const isPotentialSpam = !duplicate && (await checkPotentialSpam(post));
+  const isTopicMoved = !duplicate && !isPotentialSpam && (await checkIsTopicMoved(post));
 
   return {
     authorTotalPosts: stats.total,
@@ -87,35 +86,34 @@ async function processTopic(topic: TopicWithPost, context: CheckerContext): Prom
   const trackedBoardsWithMatchingTopics = context.trackedBoardsByBoardId.get(post.board_id) ?? [];
   if (!trackedBoardsWithMatchingTopics.length) return data;
 
-  const eligible = trackedBoardsWithMatchingTopics.flatMap((trackedBoard) => {
+  let checks: TrackedBoardTopicChecks | undefined;
+  for (const trackedBoard of trackedBoardsWithMatchingTopics) {
     const user = context.usersByTelegramId.get(trackedBoard.telegram_id);
     if (
       !user ||
-      !shouldNotifyUserWithIndex(post, user, context.ignoreIndex, {
-        checkIgnoredTopic: false,
-        checkIgnoredBoard: false,
-      })
-    ) {
-      return [];
+      !shouldNotifyUserWithIndex(post, user, context.ignoreIndex, IGNORE_POLICIES.trackedBoard)
+    )
+      continue;
+    if (!checks) {
+      checks = await fetchTrackedBoardTopicChecks(post);
+      if (
+        (checks.authorTotalPosts < 10 && checks.authorDuplicateTitle) ||
+        checks.isPotentialSpam ||
+        checks.isTopicMoved
+      )
+        return data;
     }
-    return [{ trackedBoard, user }];
-  });
-
-  if (!eligible.length) return data;
-
-  const stats = await authorPostStats(post);
-  if (stats.total < 10 && stats.duplicate) return data;
-  if ((await checkPotentialSpam(post)) || (await checkIsTopicMoved(post))) return data;
-
-  const minimums = await cache.recoverMany<number>(
-    eligible.map(({ user }) => `${user.telegram_id}:minTrackedBoardAuthorPostCount`),
-  );
-
-  for (let i = 0; i < eligible.length; i++) {
-    const { trackedBoard, user } = eligible[i];
-    const minimum = minimums[i] ?? 1;
-    if (stats.total < minimum) continue;
-
+    if (
+      evaluateTrackedBoardRule({
+        post,
+        user,
+        ignoreIndex: context.ignoreIndex,
+        trackedBoard,
+        trackedBoardChecks: checks,
+        isTopicOp: true,
+      }).status !== 'would_notify'
+    )
+      continue;
     data.push({
       userId: user.id,
       type: NotificationType.TRACKED_BOARD,

@@ -83,7 +83,7 @@ describe('shouldNotifyUserWithIndex', () => {
       {
         id: '1',
         username: 'mutedauthor',
-        ignoring: ['10'],
+        telegram_id: '10',
         created_at: new Date(),
         updated_at: new Date(),
       },
@@ -93,7 +93,7 @@ describe('shouldNotifyUserWithIndex', () => {
         id: '2',
         topic_id: 50,
         post_id: 100,
-        ignoring: ['10'],
+        telegram_id: '10',
         created_at: new Date(),
         updated_at: new Date(),
       },

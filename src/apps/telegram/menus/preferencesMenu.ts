@@ -2,11 +2,11 @@ import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
 
 import {
+  updateUserByTelegramId,
   findUserByTelegramId,
   MAX_ALTERNATIVE_USERNAMES,
   removeUserAlternativeUsername,
 } from '##/domain/users/users';
-import { cache } from '##/platform/cache/cache';
 
 import type IMenuContext from '../types/IMenuContext';
 
@@ -18,13 +18,11 @@ const DEFAULT_POST_LENGTH = 150;
 const DEFAULT_MIN_POSTS = 1;
 
 async function getPostLength(chatId: string): Promise<number> {
-  return (await cache.recover<number>(`${chatId}:postLength`)) ?? DEFAULT_POST_LENGTH;
+  return (await findUserByTelegramId(chatId))?.post_length ?? DEFAULT_POST_LENGTH;
 }
 
 async function getMinPosts(chatId: string): Promise<number> {
-  return (
-    (await cache.recover<number>(`${chatId}:minTrackedBoardAuthorPostCount`)) ?? DEFAULT_MIN_POSTS
-  );
+  return (await findUserByTelegramId(chatId))?.min_tracked_board_posts ?? DEFAULT_MIN_POSTS;
 }
 
 export async function previewLengthMenuHtml(ctx: IMenuContext): Promise<string> {
@@ -66,8 +64,13 @@ export async function altUsernamesMenuHtml(ctx: IMenuContext): Promise<string> {
 
 async function setPresetLength(ctx: IMenuContext, value: number) {
   const chatId = String(ctx.chat.id);
-  const current = await getPostLength(chatId);
-  await cache.save(`${chatId}:postLength`, value);
+  const user = await findUserByTelegramId(chatId);
+  if (!user) {
+    await ctx.answerCallbackQuery('Run /start before changing preferences.');
+    return;
+  }
+  const current = user.post_length;
+  await updateUserByTelegramId(chatId, { post_length: value });
   await editHtmlMenu(ctx, await previewLengthMenuHtml(ctx), previewLengthMenu).catch((error) => {
     if (!isNotModifiedError(error)) throw error;
   });
@@ -78,8 +81,13 @@ async function setPresetLength(ctx: IMenuContext, value: number) {
 
 async function setPresetMinPosts(ctx: IMenuContext, value: number) {
   const chatId = String(ctx.chat.id);
-  const current = await getMinPosts(chatId);
-  await cache.save(`${chatId}:minTrackedBoardAuthorPostCount`, value);
+  const user = await findUserByTelegramId(chatId);
+  if (!user) {
+    await ctx.answerCallbackQuery('Run /start before changing preferences.');
+    return;
+  }
+  const current = user.min_tracked_board_posts;
+  await updateUserByTelegramId(chatId, { min_tracked_board_posts: value });
   await editHtmlMenu(ctx, await minPostsMenuHtml(ctx), minPostsMenu).catch((error) => {
     if (!isNotModifiedError(error)) throw error;
   });

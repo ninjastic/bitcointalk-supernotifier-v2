@@ -65,7 +65,7 @@ async function testMigration(postgres: string) {
       ALTER TABLE users DROP COLUMN enable_legacy_notifications;
       ALTER TABLE advanced_match_boards DROP COLUMN name;
       INSERT INTO users (telegram_id, alternative_usernames, enable_mentions, enable_merits)
-      VALUES (42, '{}', true, false);
+      VALUES (42, '{}', true, false), (43, '{}', false, false);
       INSERT INTO tracked_phrases (telegram_id, phrase, created_at)
       VALUES (42, 'Bitcoin', '2025-01-01'), (42, 'BITCOIN', '2025-01-02'), (42, 'Bitcoin', '2025-01-03');
       INSERT INTO boards (board_id, name) VALUES (1, 'Test');
@@ -73,10 +73,13 @@ async function testMigration(postgres: string) {
       INSERT INTO advanced_match_boards (advanced_match_id, board_id) SELECT id, 1 FROM advanced_matches;
       INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, boards, notified_to)
       VALUES (1, 1, 'Legacy OP', 'Author', 10, 'Text', now(), '{}', '{}');
-      INSERT INTO tracked_topics (topic_id, post_id, tracking) VALUES (1, 1, '{42}');
+      INSERT INTO tracked_topics (topic_id, post_id, tracking) VALUES (1, 1, '{42,42,999}');
+      ALTER TABLE tracked_topics_users RENAME CONSTRAINT tracked_topics_users_tracked_topic_id_tracked_topics_topic_id_fk TO "FK_legacy_hash";
+      INSERT INTO ignored_topics (topic_id,post_id,ignoring) VALUES (1,1,'{42,42,43,999}');
+      INSERT INTO ignored_users (username,ignoring) VALUES ('Alice','{42,43,999}'),(' alice ','{42}');
       INSERT INTO tracked_topics_users (tracked_topic_id, telegram_id, username, created_at)
       VALUES
-        (1, 42, 'Alice', '2025-01-01'),
+        (1, 43, 'Orphan', '2025-01-01'), (1, 42, 'Alice', '2025-01-01'),
         (1, 42, ' alice ', '2025-01-02');
       INSERT INTO posts_versions (post_id, new_content) VALUES (1, 'Legacy edit');
       INSERT INTO notifications (telegram_id, type, metadata, created_at)
@@ -117,18 +120,100 @@ async function testMigration(postgres: string) {
   try {
     const journal = await pool.query('SELECT created_at FROM drizzle.__drizzle_migrations');
     assert.equal(new Set(journal.rows.map((row) => row.created_at)).size, journal.rowCount);
+    for (const table of ['tracked_topics', 'ignored_topics', 'ignored_users']) {
+      const result = await pool.query(
+        "SELECT conname FROM pg_constraint WHERE conrelid=$1::regclass AND contype='p'",
+        [table],
+      );
+      assert.equal(result.rows[0].conname, table + '_pkey');
+    }
     const phrases = await db.query.trackedPhrases.findMany();
     assert.deepEqual(
       phrases.map((row) => row.phrase),
       ['Bitcoin'],
     );
-    const existingUser = await db.query.users.findFirst();
+    const { findUserByTelegramId } = await import('../../src/domain/users/users.js');
+    const existingUser = await findUserByTelegramId('42');
     assert.equal(existingUser.enable_topics, false);
     const topicUsers = await db.query.trackedTopicsUsers.findMany();
     assert.deepEqual(
       topicUsers.map((row) => row.username),
       ['Alice'],
     );
+    assert.equal(existingUser.post_length, 150);
+    assert.equal(existingUser.min_tracked_board_posts, 1);
+    for (const table of ['tracked_topics', 'ignored_topics', 'ignored_users']) {
+      const expected = table === 'tracked_topics' ? ['42'] : ['42', '43'];
+      assert.deepEqual(
+        (await pool.query('SELECT telegram_id FROM ' + table + ' ORDER BY telegram_id')).rows.map(
+          (row) => row.telegram_id,
+        ),
+        expected,
+      );
+    }
+    await assert.rejects(
+      pool.query(
+        "INSERT INTO tracked_topics_users (telegram_id,tracked_topic_id,username) VALUES(43,1,'Orphan')",
+      ),
+      { code: '23503' },
+    );
+    await pool.query('DELETE FROM tracked_topics WHERE telegram_id=42 AND topic_id=1');
+    assert.equal((await db.query.trackedTopicsUsers.findMany()).length, 0);
+    // Rehearse backfill and cleanup with workers stopped, including an old schedule without topic_id.
+    const { getForumScraperQueue } = await import('../../src/platform/queues/forum-scraper.js');
+    const queue = getForumScraperQueue();
+    try {
+      const due =
+        (
+          await pool.query<{ date: Date }>('SELECT date FROM posts WHERE post_id=1')
+        ).rows[0].date.getTime() + 1800000;
+      const key = `rescrapePost:1:${due}`;
+      const week = due + (10080 - 30) * 60000 + 61000;
+      const unusual = due + 3600000;
+      for (const time of [week, unusual])
+        await cache.save(`rescrapePost:1:${time}`, { post_id: 1, time });
+      await cache.save(key, { post_id: 1, time: due });
+      await cache.save('42:postLength', 0);
+      await cache.save('42:minTrackedBoardAuthorPostCount', 12);
+      await cache.save('meritCount:42', 7);
+      await cache.save('lastPostRescrapedDate:1', 'obsolete');
+      await cache.save('999:postLength', 500);
+      await cache.save('trackedPhrases:v3:42', []);
+      await cache.save('advancedMatches:checker:v1', []);
+      run('scripts/migrate-redis-state.ts');
+      assert.equal(await cache.recover('42:postLength'), 0);
+      run('scripts/migrate-redis-state.ts', '--cleanup');
+      assert.equal(await queue.getDelayedCount(), 3);
+      const weekly = await queue.getJob('rescrape-1-10080m');
+      assert.ok(Math.abs(weekly.timestamp + weekly.delay - week) < 1000);
+      assert.ok(await queue.getJob(`rescrape-1-legacy-${unusual}`));
+      for (const time of [week, unusual])
+        assert.equal(await cache.recover(`rescrapePost:1:${time}`), null);
+      const job = await queue.getJob('rescrape-1-30m');
+      assert.deepEqual(job.data, { post_id: 1, topic_id: 1 });
+      assert.equal(job.name, 'scrapePostForChanges');
+      assert.deepEqual(
+        (
+          await pool.query(
+            'SELECT post_length,min_tracked_board_posts FROM users WHERE telegram_id=42',
+          )
+        ).rows,
+        [{ post_length: 0, min_tracked_board_posts: 12 }],
+      );
+      for (const migrated of [
+        key,
+        '42:postLength',
+        '42:minTrackedBoardAuthorPostCount',
+        'lastPostRescrapedDate:1',
+        'trackedPhrases:v3:42',
+        'advancedMatches:checker:v1',
+      ])
+        assert.equal(await cache.recover(migrated), null);
+      assert.equal(await cache.recover('meritCount:42'), 7);
+      assert.equal(await cache.recover('999:postLength'), 500);
+    } finally {
+      await queue.close();
+    }
     const legacyAddresses = await pool.query<{ oid: string | null }>(
       "SELECT to_regclass('public.addresses') AS oid",
     );

@@ -171,6 +171,10 @@ export function UsersTab({
                     </span>{' '}
                     group={String(usr.is_group)}
                   </dd>
+                  <dt>Preview length</dt>
+                  <dd>{usr.post_length}</dd>
+                  <dt>Min author posts</dt>
+                  <dd>{usr.min_tracked_board_posts}</dd>
                   <dt>Flags</dt>
                   <dd>
                     mentions={String(usr.enable_mentions)}, directOnly=

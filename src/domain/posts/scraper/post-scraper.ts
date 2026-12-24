@@ -21,7 +21,7 @@ import {
   generatePostNewEditedVersion,
   markTopicPostsDeleted,
   savePostVersion,
-  schedulePostRescrape,
+  schedulePostRescrapes,
 } from '../versions';
 import type { ParsedPost } from './parse-post-html';
 import { parsePostHtml } from './parse-post-html';
@@ -203,9 +203,7 @@ async function processRecentPost(scraped: ScrapedRecentPost): Promise<Post | und
     await addForumScraperJob('scrapeTopic', { topic_id: postData.topic_id }, false);
   }
   // A retry after a Redis failure must also finish scheduling for an existing row.
-  for (const minutes of [5, 30, 60 * 24 * 7]) {
-    await schedulePostRescrape(postData.post_id, postData.topic_id, minutes, postData.date);
-  }
+  await schedulePostRescrapes(postData.post_id, postData.topic_id, postData.date);
   await cache.save(scrapedPostKey, true, 'EX', 1800);
   return savedPost;
 }
@@ -236,7 +234,6 @@ export async function scrapePostVersion(postId: number, topicId?: number): Promi
     inaccessibleTopicId,
     post: currentPostLiveVersion,
     pagePosts,
-    scrapedForumDate,
   } = await resolvePostVersion(postId, scrapePost, findPostTopic, topicId);
 
   if (inaccessibleTopicId !== undefined) {
@@ -253,9 +250,6 @@ export async function scrapePostVersion(postId: number, topicId?: number): Promi
     if (newVersion) {
       logger.debug(`Post version check id ${postId} - new version created`);
       newPostVersions.push(await savePostVersion(newVersion));
-    }
-    if (scrapedForumDate && isValid(scrapedForumDate)) {
-      await cache.save(`lastPostRescrapedDate:${postId}`, scrapedForumDate.toISOString());
     }
   } else {
     const deletedExists = await findDeletedPostVersion(postId);
@@ -280,17 +274,9 @@ export async function scrapePostVersion(postId: number, topicId?: number): Promi
       logger.debug(`Post version check id ${post.post_id} - new version created`);
       newPostVersions.push(await savePostVersion(newVersion));
     }
-    if (scrapedForumDate && isValid(scrapedForumDate)) {
-      await cache.save(`lastPostRescrapedDate:${post.post_id}`, scrapedForumDate.toISOString());
-    }
   }
 
   return newPostVersions;
-}
-
-export async function getLastPostScrapeDate(postId: number): Promise<Date | null> {
-  const lastDateString = await cache.recover<string>(`lastPostRescrapedDate:${postId}`);
-  return lastDateString ? new Date(lastDateString) : null;
 }
 
 export async function scrapeTopicOp(topicId: number): Promise<ScrapedTopicOpResult> {

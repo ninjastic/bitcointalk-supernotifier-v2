@@ -228,16 +228,10 @@ async function collectAndSave(
           .replyWithChatAction('typing', { message_thread_id: start.msg?.message_thread_id })
           .catch(() => {});
         return conversation.external(async () => {
-          try {
-            const result = await addIgnoredTopic(id, telegram_id);
-            const title = result.post?.title || `Topic #${id}`;
-            return reactionSuccess(title, ignoredSuccess(title));
-          } catch (error) {
-            if (error instanceof Error && error.message === 'Topic already being ignored.') {
-              return 'You are already ignoring this topic.';
-            }
-            throw error;
-          }
+          const result = await addIgnoredTopic(id, telegram_id);
+          if (result.status === 'already_tracked') return 'You are already ignoring this topic.';
+          const title = result.item.post?.title || `Topic #${id}`;
+          return reactionSuccess(title, ignoredSuccess(title));
         });
       }
       case 'ignoredUser': {
@@ -249,15 +243,9 @@ async function collectAndSave(
           continue;
         }
         return conversation.external(async () => {
-          try {
-            await addIgnoredUser(text.toLowerCase(), telegram_id);
-            return reactionSuccess(text, ignoredSuccess(text));
-          } catch (error) {
-            if (error instanceof Error && error.message === 'User already being ignored.') {
-              return 'You are already ignoring this user.';
-            }
-            throw error;
-          }
+          const result = await addIgnoredUser(text.toLowerCase(), telegram_id);
+          if (result.status === 'already_tracked') return 'You are already ignoring this user.';
+          return reactionSuccess(text, ignoredSuccess(text));
         });
       }
       case 'topicAuthor': {
@@ -269,23 +257,14 @@ async function collectAndSave(
           continue;
         }
         return conversation.external(async (ctx) => {
-          try {
-            await createTrackedTopicUser({
-              telegram_id,
-              topic_id: targetTopicId!,
-              username: text.toLowerCase(),
-            });
-            ctx.session.selectedTrackedTopicId = targetTopicId!;
-            return reactionSuccess(text);
-          } catch (error) {
-            if (
-              error instanceof Error &&
-              error.message === 'User already exists in the specified tracked topic'
-            ) {
-              return 'You already added this user.';
-            }
-            throw error;
-          }
+          const result = await createTrackedTopicUser({
+            telegram_id,
+            topic_id: targetTopicId!,
+            username: text.toLowerCase(),
+          });
+          if (result.status === 'already_tracked') return 'You already added this user.';
+          ctx.session.selectedTrackedTopicId = targetTopicId!;
+          return reactionSuccess(text);
         });
       }
       case 'topicSearch': {

@@ -1,4 +1,4 @@
-import type { Post, PostVersion, TrackedTopic, TrackedTopicUser, User } from '##/platform/db/types';
+import type { Post, PostVersion, TrackedTopicUser, User } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata, RecipeNames } from '##/platform/queues/types';
 
 import { sub } from 'date-fns';
@@ -50,7 +50,6 @@ import type {
 import { telegramTrackedBoardTopicsChecker } from './telegram/tracked-board-topics';
 import { telegramTrackedPhrasesChecker } from './telegram/tracked-phrases';
 import { telegramTrackedTopicsChecker } from './telegram/tracked-topics';
-import { telegramTrackedUserTopicsChecker } from './telegram/tracked-user-topics';
 import { telegramTrackedUsersChecker } from './telegram/tracked-users';
 
 type AnyRecipeMetadata = RecipeMetadata[RecipeNames];
@@ -301,9 +300,7 @@ function buildCheckerRuntime(
       support.ignoredTopics,
       support.ignoredBoards,
     ),
-    trackedTopicsByTopicId: new Map<number, TrackedTopic>(
-      support.trackedTopics.map((trackedTopic) => [trackedTopic.topic_id, trackedTopic]),
-    ),
+    trackedTopicsByTopicId: groupByNumberKey(support.trackedTopics, (t) => t.topic_id),
     trackedTopicUsersByKey: groupByStringKey<TrackedTopicUser>(
       support.trackedTopicUsersFilters,
       (trackedTopicUser) => `${trackedTopicUser.telegram_id}:${trackedTopicUser.tracked_topic_id}`,
@@ -446,6 +443,7 @@ export async function runPostCheckers(params: {
       telegramAdvancedMatchesChecker({
         posts: params.topics.map((topic) => topic.post),
         advancedMatches: topicAdvancedMatches,
+        isTopicOp: true,
         context,
       }),
     );
@@ -455,7 +453,11 @@ export async function runPostCheckers(params: {
     );
     pushResults(
       'sendTrackedUserNotification',
-      telegramTrackedUserTopicsChecker({ topics: params.topics, context }),
+      telegramTrackedUsersChecker({
+        posts: params.topics.map((t) => t.post),
+        isTopic: true,
+        context,
+      }),
     );
     pushResults(
       'sendAutoTrackTopicRequestNotification',

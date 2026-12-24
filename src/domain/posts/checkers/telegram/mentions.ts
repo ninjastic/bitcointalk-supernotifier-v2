@@ -1,10 +1,8 @@
+import { evaluateMentionRule } from '../rules';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import {
-  isUserMentionedInPreparedContent,
-  shouldNotifyUserWithIndex,
-} from '##/platform/forum/utils';
+
 import logger from '##/platform/logger';
 
 import type { CheckerContext, PreparedCheckerPost } from './prepared-checker-data';
@@ -26,15 +24,13 @@ function processPost(
 
   for (const user of context.mentionUsers) {
     try {
-      const { isMentioned, mentionType } = isUserMentionedInPreparedContent(
-        preparedMentionContent,
+      const { status, mentionType } = evaluateMentionRule({
+        post,
         user,
-        user.enable_only_direct_mentions,
-        user.enable_ignore_nested_quotes,
-      );
-      if (!isMentioned || !mentionType) continue;
-      if (!shouldNotifyUserWithIndex(post, user, context.ignoreIndex)) continue;
-
+        ignoreIndex: context.ignoreIndex,
+        prepared: preparedMentionContent,
+      });
+      if (status !== 'would_notify' || !mentionType) continue;
       data.push({
         userId: user.id,
         type: NotificationType.POST_MENTION,

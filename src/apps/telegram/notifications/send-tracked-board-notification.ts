@@ -9,7 +9,6 @@ import {
   notificationDedupeKey,
   NotificationType,
 } from '##/domain/notifications/notifications';
-import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
 import { filterPostContent } from './filter-post-content';
@@ -17,17 +16,18 @@ import { filterPostContent } from './filter-post-content';
 export async function sendTrackedBoardNotification({
   bot,
   job,
+  postLength = 150,
   telegramId,
   post,
   trackedBoard,
 }: {
   bot: TelegramBot;
   job?: DeliveryJob;
+  postLength?: number;
   telegramId: string;
   post: Post;
   trackedBoard: TrackedBoardWithRelations;
 }): Promise<boolean> {
-  const postLength = (await cache.recover<number>(`${telegramId}:postLength`)) ?? 150;
   const { post_id: postId } = post;
 
   const message = buildTrackedBoardNotificationMessage(

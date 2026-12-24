@@ -1,5 +1,8 @@
-import { addUserAlternativeUsername } from '##/domain/users/users';
-import { cache } from '##/platform/cache/cache';
+import {
+  addUserAlternativeUsername,
+  findUserByTelegramId,
+  updateUserByTelegramId,
+} from '##/domain/users/users';
 import logger from '##/platform/logger';
 
 import { replyTemporarily, temporaryHint } from '../feedback';
@@ -59,25 +62,35 @@ async function collectAndSave(
     if (text === null) return;
 
     switch (kind) {
-      case 'postLength': {
-        const value = Number(text);
-        if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 0 || value > 1000) {
-          await temporaryHint(conversation, 'Choose a whole number from 0 to 1000.');
-          continue;
-        }
-        await conversation.external(() => cache.save(`${telegramId}:postLength`, value));
-        return `✅ Preview length set to ${value}.`;
-      }
+      case 'postLength':
       case 'minPosts': {
         const value = Number(text);
-        if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 0) {
-          await temporaryHint(conversation, 'Enter a non-negative whole number.');
+        const length = kind === 'postLength';
+        if (
+          !/^\d+$/.test(text) ||
+          !Number.isSafeInteger(value) ||
+          value > (length ? 1000 : 2147483647)
+        ) {
+          await temporaryHint(
+            conversation,
+            length
+              ? 'Choose a whole number from 0 to 1000.'
+              : 'Enter a non-negative whole number up to 2147483647.',
+          );
           continue;
         }
-        await conversation.external(() =>
-          cache.save(`${telegramId}:minTrackedBoardAuthorPostCount`, value),
-        );
-        return `✅ Minimum author post count set to ${value}.`;
+        const saved = await conversation.external(async () => {
+          if (!(await findUserByTelegramId(telegramId))) return false;
+          await updateUserByTelegramId(
+            telegramId,
+            length ? { post_length: value } : { min_tracked_board_posts: value },
+          );
+          return true;
+        });
+        if (!saved) return 'Run /start before changing preferences.';
+        return length
+          ? `✅ Preview length set to ${value}.`
+          : `✅ Minimum author post count set to ${value}.`;
       }
       case 'altUsername': {
         if (!isValidForumUsername(text)) {

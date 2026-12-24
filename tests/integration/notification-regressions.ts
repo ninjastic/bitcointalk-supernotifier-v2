@@ -8,14 +8,10 @@ import { saveTrackedUser } from '##/domain/tracking/tracked-users';
 import { batchSaveTrackedBoards, saveTrackedBoard } from '##/domain/tracking/tracked-boards';
 import assert from 'node:assert/strict';
 import { telegramTopicRegressions } from './telegram-topic-regressions';
-import {
-  addIgnoredTopic,
-  removeIgnoredTopic,
-  findIgnoredTopicByTopicId,
-} from '##/domain/tracking/ignored-topics';
+import { addIgnoredTopic, removeIgnoredTopic } from '##/domain/tracking/ignored-topics';
 import { QueueEvents, Worker } from 'bullmq';
 import { db, pool } from '##/platform/db/client';
-import { cache, getRedisConfig } from '##/platform/cache/cache';
+import { getRedisConfig } from '##/platform/cache/cache';
 import { api } from '##/platform/forum/http';
 import {
   getForumScraperQueue,
@@ -40,16 +36,11 @@ import { scrapePostVersion } from '##/domain/posts/scraper/post-scraper';
 import {
   addTrackedTopic,
   createTrackedTopicUser,
-  ensureTrackedTopic,
-  findTrackedTopicByTopicId,
   findTrackedTopicUsers,
+  restoreTrackedTopic,
   removeTrackedTopic,
 } from '##/domain/tracking/tracked-topics';
-import {
-  addIgnoredUser,
-  removeIgnoredUser,
-  findIgnoredUserByUsername,
-} from '##/domain/users/ignored-users';
+import { addIgnoredUser, removeIgnoredUser } from '##/domain/users/ignored-users';
 import { checkMerits } from '##/domain/merits/checker';
 import { scrapeRecentMerits } from '##/domain/merits/scraper';
 import { checkModLogs } from '##/domain/modlog/checker';
@@ -154,20 +145,24 @@ async function concurrentTracking() {
     batch.item.map((row) => row.board_id),
     [12345],
   );
-  const topicAuthors = await Promise.allSettled(
+  await addTrackedTopic(13, telegram_id);
+  const topicAuthors = await Promise.all(
     [' Alice ', 'alice'].map((username) =>
       createTrackedTopicUser({ telegram_id, topic_id: 13, username }),
     ),
   );
-  assert.equal(topicAuthors.filter((r) => r.status === 'fulfilled').length, 1);
-  const rejectedAuthor = topicAuthors.find((r) => r.status === 'rejected');
-  assert.match(
-    String(rejectedAuthor?.reason),
-    /User already exists in the specified tracked topic/,
-  );
+  assert.deepEqual(topicAuthors.map((r) => r.status).toSorted(), expected);
   const savedTopicAuthors = await findTrackedTopicUsers({ telegram_id, tracked_topic_id: 13 });
   assert.equal(savedTopicAuthors.length, 1);
   assert.ok(['Alice', 'alice'].includes(savedTopicAuthors[0].username));
+  const removed = await removeTrackedTopic(13, telegram_id);
+  assert.deepEqual(removed.authors, [savedTopicAuthors[0].username]);
+  assert.equal((await findTrackedTopicUsers({ telegram_id })).length, 0);
+  await restoreTrackedTopic(telegram_id, 13, removed.post_id, removed.authors);
+  assert.equal(
+    (await findTrackedTopicUsers({ telegram_id }))[0].username,
+    savedTopicAuthors[0].username,
+  );
 }
 
 async function subscriptions() {
@@ -179,24 +174,44 @@ async function subscriptions() {
   );
   try {
     await worker.waitUntilReady();
-    await ensureTrackedTopic(13);
-    const results = await Promise.all([...ids, ids[0]].map((id) => addTrackedTopic(13, id)));
-    assert.equal(results.filter((r) => r.status === 'created').length, ids.length);
-    assert.equal(results.filter((r) => r.status === 'already_tracked').length, 1);
-    assert.equal((await addTrackedTopic(13, ids[0])).status, 'already_tracked');
-    assert.deepEqual((await findTrackedTopicByTopicId(13))!.tracking.toSorted(), ids);
-    await Promise.all(ids.slice(3).map((id) => removeTrackedTopic(13, id)));
-    assert.deepEqual((await findTrackedTopicByTopicId(13))!.tracking.toSorted(), ids.slice(0, 3));
-    await Promise.all(ids.map((id) => addIgnoredTopic(13, id)));
-    await Promise.all(ids.slice(0, 3).map((id) => removeIgnoredTopic(42, id)));
-    assert.deepEqual((await findIgnoredTopicByTopicId(13))!.ignoring.toSorted(), ids.slice(3));
-    await Promise.all(ids.map((id) => addIgnoredUser('Muted', id)));
-    await Promise.all(ids.slice(0, 3).map((id) => removeIgnoredUser('Muted', id)));
-    assert.deepEqual((await findIgnoredUserByUsername('Muted'))!.ignoring.toSorted(), ids.slice(3));
     await pool.query(
       `INSERT INTO users(telegram_id, alternative_usernames, enable_mentions, enable_merits)
        SELECT unnest($1::bigint[]), '{}', false, false`,
       [ids],
+    );
+
+    const results = await Promise.all([...ids, ids[0]].map((id) => addTrackedTopic(13, id)));
+    assert.equal(results.filter((r) => r.status === 'created').length, ids.length);
+    assert.equal(results.filter((r) => r.status === 'already_tracked').length, 1);
+    assert.equal((await addTrackedTopic(13, ids[0])).status, 'already_tracked');
+    assert.deepEqual(
+      (await pool.query('SELECT telegram_id FROM tracked_topics WHERE topic_id=13')).rows
+        .map((row) => row.telegram_id)
+        .toSorted(),
+      ids,
+    );
+    await Promise.all(ids.slice(3).map((id) => removeTrackedTopic(13, id)));
+    assert.deepEqual(
+      (await pool.query('SELECT telegram_id FROM tracked_topics WHERE topic_id=13')).rows
+        .map((row) => row.telegram_id)
+        .toSorted(),
+      ids.slice(0, 3),
+    );
+    await Promise.all(ids.map((id) => addIgnoredTopic(13, id)));
+    await Promise.all(ids.slice(0, 3).map((id) => removeIgnoredTopic(13, id)));
+    assert.deepEqual(
+      (await pool.query('SELECT telegram_id FROM ignored_topics WHERE topic_id=13')).rows
+        .map((row) => row.telegram_id)
+        .toSorted(),
+      ids.slice(3),
+    );
+    await Promise.all(ids.map((id) => addIgnoredUser('Muted', id)));
+    await Promise.all(ids.slice(0, 3).map((id) => removeIgnoredUser('Muted', id)));
+    assert.deepEqual(
+      (await pool.query("SELECT telegram_id FROM ignored_users WHERE username='Muted'")).rows
+        .map((row) => row.telegram_id)
+        .toSorted(),
+      ids.slice(3),
     );
     const created = await Promise.all(
       [...ids, ids[0]].map((id) =>
@@ -210,7 +225,6 @@ async function subscriptions() {
     );
     assert.equal(new Set(created.map((row) => row.id)).size, ids.length);
     await pool.query('DELETE FROM notifications');
-    await pool.query('DELETE FROM users WHERE telegram_id = ANY($1::bigint[])', [ids]);
   } finally {
     await worker.close();
   }
@@ -265,8 +279,7 @@ async function checkRecipients() {
     UPDATE topics SET notification_pending=false;
     INSERT INTO users(telegram_id,user_id,username,alternative_usernames,enable_mentions,enable_auto_track_topics,enable_merits,enable_modlogs)
     SELECT n,902,'Writer','{}',n%2=0,n<903,n<903,n<903 FROM generate_series(901,904) n;
-    INSERT INTO users(telegram_id,alternative_usernames,enable_mentions,enable_merits)
-    SELECT n,'{}',false,false FROM generate_series(801,806) n;
+
     INSERT INTO tracked_boards(board_id,telegram_id) VALUES (1,804),(1,805);
     INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id)
       VALUES (2001,13,'Reply','Writer',902,'Listener',now(),1),
@@ -276,7 +289,7 @@ async function checkRecipients() {
       VALUES (1,'Donor',888,'Writer',902,now(),2002,21);
     INSERT INTO modlog(type,user_id) VALUES ('nuke_user',0), ('sig_ban',902), ('sig_ban_removed',902);
   `);
-  await cache.save('805:minTrackedBoardAuthorPostCount', 3);
+  await pool.query('UPDATE users SET min_tracked_board_posts=3 WHERE telegram_id=805');
   await checkPosts();
   assert.equal((await findOnePostByPostId(2002)).checked, true);
   await pool.query(
@@ -342,8 +355,8 @@ async function checkRecipients() {
     SELECT n,33,'Title '||n,'Regular',707,'Text',now(),1,true FROM generate_series(3000,3100) n;
     INSERT INTO topics(topic_id,post_id) VALUES (33,3000);
   `);
-  await cache.save('804:minTrackedBoardAuthorPostCount', 101);
-  await cache.save('805:minTrackedBoardAuthorPostCount', 102);
+  await pool.query('UPDATE users SET min_tracked_board_posts=101 WHERE telegram_id=804');
+  await pool.query('UPDATE users SET min_tracked_board_posts=102 WHERE telegram_id=805');
   await checkPosts();
   const boardJobs = (await db.query.telegramOutbox.findMany()).filter(
     (row) => row.recipe === 'sendTrackedBoardNotification',
@@ -384,7 +397,7 @@ async function checkRecipients() {
   await checkPosts();
   assert.equal((await db.query.telegramOutbox.findMany()).length, 0);
 
-  // Verify unblocking a user immediately enables cached phrase and advanced match rules.
+  // Verify unblocking a user immediately enables phrase and advanced match rules.
   await pool.query(`
     INSERT INTO users(telegram_id, username, alternative_usernames, enable_mentions, enable_merits, blocked)
     VALUES (950, 'BlockedReader', '{}', false, false, true);
@@ -395,7 +408,7 @@ async function checkRecipients() {
     name: 'Unblock Rule',
     content_regex: 'unblockadv',
   });
-  // Warm caches while user 950 is blocked.
+  // Check rules while user 950 is blocked.
   await pool.query(`
     INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id)
     VALUES (3200,34,'Blocked','Other',708,'unblocktoken',now(),1),

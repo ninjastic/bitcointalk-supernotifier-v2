@@ -259,13 +259,13 @@ test.each([
     .mockResolvedValue({ status: 'already_tracked' });
   const addTopic = jest
     .spyOn(ignoredTopics, 'addIgnoredTopic')
-    .mockRejectedValue(new Error('Topic already being ignored.'));
+    .mockResolvedValue({ status: 'already_tracked' });
   const addUser = jest
     .spyOn(ignoredUsers, 'addIgnoredUser')
-    .mockRejectedValue(new Error('User already being ignored.'));
+    .mockResolvedValue({ status: 'already_tracked' });
   const addAuthor = jest
     .spyOn(topics, 'createTrackedTopicUser')
-    .mockRejectedValue(new Error('User already exists in the specified tracked topic'));
+    .mockResolvedValue({ status: 'already_tracked' });
 
   jest.spyOn(redis, 'getRedisClient').mockReturnValue({
     getdel: async () => JSON.stringify(payload),

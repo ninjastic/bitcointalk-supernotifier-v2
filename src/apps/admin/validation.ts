@@ -84,7 +84,7 @@ const optionalTrimmedStringSchema = z
 
 export const queueKeySchema = z.enum(['telegram', 'scraper']);
 const queueStateSchema = z.enum(['failed', 'waiting', 'active', 'delayed', 'completed']);
-export const cacheKeySchema = z.enum(['trackedPhrases', 'advancedMatches', 'apiMeta']);
+export const cacheKeySchema = z.enum(['apiMeta']);
 const notificationTypeSchema = z.enum(notificationTypeEnum.enumValues);
 export const telegramIdSchema = z
   .string()

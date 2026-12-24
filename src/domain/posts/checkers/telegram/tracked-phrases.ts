@@ -1,7 +1,7 @@
+import { evaluateTrackedPhraseRule } from '../rules';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
 import type {
@@ -28,12 +28,20 @@ function processPost(
 
   for (const prepared of trackedPhrases) {
     try {
-      if (!contentLower.includes(prepared.phraseLower)) continue;
-      if (!prepared.expression.test(post.content)) continue;
-
       const user = context.usersByTelegramId.get(prepared.trackedPhrase.telegram_id);
       if (!user) continue;
-      if (!shouldNotifyUserWithIndex(post, user, context.ignoreIndex)) continue;
+      if (
+        evaluateTrackedPhraseRule({
+          post,
+          user,
+          ignoreIndex: context.ignoreIndex,
+          phrase: prepared.trackedPhrase.phrase,
+          contentLower,
+          phraseLower: prepared.phraseLower,
+          expression: prepared.expression,
+        }).status !== 'would_notify'
+      )
+        continue;
 
       data.push({
         userId: user.id,

@@ -11,8 +11,7 @@ import * as trackedTopics from '##/domain/tracking/tracked-topics';
 import * as trackedUsers from '##/domain/tracking/tracked-users';
 import * as ignoredUsers from '##/domain/users/ignored-users';
 import * as users from '##/domain/users/users';
-import * as posts from '##/domain/posts/posts';
-import * as redis from '##/platform/cache/cache';
+
 import { isUserMentionedInPost } from '##/platform/forum/utils';
 import * as queue from '##/platform/queues/telegram';
 
@@ -121,12 +120,14 @@ function createBotHarness(initialSession: Partial<IMenuContext['session']> = {})
   return { bot, calls, session, tap, send, click };
 }
 
-test('previewLengthMenu preset saves to cache and updates menu', async () => {
+test('previewLengthMenu preset saves to PostgreSQL and updates menu', async () => {
   let stored = 150;
-  jest.spyOn(redis.cache, 'recover').mockImplementation(async () => stored as never);
-  const save = jest.spyOn(redis.cache, 'save').mockImplementation(async (_k, v) => {
-    stored = v as number;
-    return 'OK';
+  jest
+    .spyOn(users, 'findUserByTelegramId')
+    .mockImplementation(async () => ({ post_length: stored }) as never);
+  const save = jest.spyOn(users, 'updateUserByTelegramId').mockImplementation(async (_id, data) => {
+    stored = data.post_length;
+    return data as never;
   });
   const { bot, calls, tap, click } = createBotHarness();
   bot.use(previewLengthMenu);
@@ -141,17 +142,19 @@ test('previewLengthMenu preset saves to cache and updates menu', async () => {
   const opened = calls.find((c) => c.method === 'sendMessage')!;
   await click('300', opened.reply_markup!, opened.message_id);
 
-  expect(save).toHaveBeenCalledWith('701:postLength', 300);
+  expect(save).toHaveBeenCalledWith('701', { post_length: 300 });
   const edit = calls.find((c) => c.method === 'editMessageText');
   expect(edit?.text).toContain('Current: <b>300</b>');
 });
 
-test('minPostsMenu preset saves to cache and updates menu', async () => {
+test('minPostsMenu preset saves to PostgreSQL and updates menu', async () => {
   let stored = 1;
-  jest.spyOn(redis.cache, 'recover').mockImplementation(async () => stored as never);
-  const save = jest.spyOn(redis.cache, 'save').mockImplementation(async (_k, v) => {
-    stored = v as number;
-    return 'OK';
+  jest
+    .spyOn(users, 'findUserByTelegramId')
+    .mockImplementation(async () => ({ min_tracked_board_posts: stored }) as never);
+  const save = jest.spyOn(users, 'updateUserByTelegramId').mockImplementation(async (_id, data) => {
+    stored = data.min_tracked_board_posts;
+    return data as never;
   });
   const { bot, calls, tap, click } = createBotHarness();
   bot.use(minPostsMenu);
@@ -166,7 +169,7 @@ test('minPostsMenu preset saves to cache and updates menu', async () => {
   const opened = calls.find((c) => c.method === 'sendMessage')!;
   await click('50', opened.reply_markup!, opened.message_id);
 
-  expect(save).toHaveBeenCalledWith('701:minTrackedBoardAuthorPostCount', 50);
+  expect(save).toHaveBeenCalledWith('701', { min_tracked_board_posts: 50 });
   const edit = calls.find((c) => c.method === 'editMessageText');
   expect(edit?.text).toContain('Current: <b>50</b>');
 });
@@ -206,8 +209,7 @@ test('altUsernamesMenu escapes aliases, removes by index, and hides Add at max l
 });
 
 test('editPreferenceConversation validates postLength, minPosts, and altUsername', async () => {
-  const save = jest.spyOn(redis.cache, 'save').mockResolvedValue('OK');
-  jest.spyOn(redis.cache, 'recover').mockResolvedValue(250);
+  const save = jest.spyOn(users, 'updateUserByTelegramId').mockResolvedValue({} as never);
   jest.spyOn(users, 'findUserByTelegramId').mockResolvedValue({
     telegram_id: '701',
     alternative_usernames: ['second'],
@@ -226,14 +228,14 @@ test('editPreferenceConversation validates postLength, minPosts, and altUsername
   await lenHarness.send('1500');
   expect(save).not.toHaveBeenCalled();
   await lenHarness.send('250');
-  expect(save).toHaveBeenCalledWith('701:postLength', 250);
+  expect(save).toHaveBeenCalledWith('701', { post_length: 250 });
 
   const minHarness = createBotHarness();
   minHarness.bot.callbackQuery('go', (ctx) => ctx.conversation.enter('editPreference', 'minPosts'));
   await minHarness.tap('go');
   await minHarness.send('-1');
   await minHarness.send('12');
-  expect(save).toHaveBeenCalledWith('701:minTrackedBoardAuthorPostCount', 12);
+  expect(save).toHaveBeenCalledWith('701', { min_tracked_board_posts: 12 });
 
   const altHarness = createBotHarness();
   altHarness.bot.callbackQuery('go', (ctx) =>
@@ -287,18 +289,14 @@ test('ignored menus HTML-escape names, titles, and usernames', async () => {
     'Politics &amp; &lt;Society&gt;',
   );
 
-  jest.spyOn(ignoredTopics, 'getIgnoredTopicsByTelegramIdCached').mockResolvedValue([
+  jest.spyOn(ignoredTopics, 'findIgnoredTopicsByTelegramId').mockResolvedValue([
     {
       topic_id: 7,
       post: { post_id: 70, topic_id: 7, title: 'A & <B>', author: 'Bob<1>', date: new Date() },
     } as never,
   ]);
-  jest.spyOn(posts, 'getPost').mockResolvedValue({
-    post_id: 70,
-    topic_id: 7,
-    title: 'A & <B>',
-    author: 'Bob<1>',
-    date: new Date('2026-01-01T00:00:00Z'),
+  const selected = jest.spyOn(ignoredTopics, 'findIgnoredTopicByTopicId').mockResolvedValue({
+    post: { post_id: 70, topic_id: 7, title: 'A & <B>', author: 'Bob<1>', date: new Date() },
   } as never);
   const tHarness = createBotHarness();
   tHarness.bot.use(ignoredTopicsMenu);
@@ -310,10 +308,11 @@ test('ignored menus HTML-escape names, titles, and usernames', async () => {
   await tHarness.click('A & <B>', tMenu.reply_markup!, tMenu.message_id);
   const tEdit = tHarness.calls.find((c) => c.method === 'editMessageText')?.text ?? '';
   expect(tEdit).toContain('A &amp; &lt;B&gt;');
+  expect(selected).toHaveBeenCalledWith(7, '701');
   expect(tEdit).toContain('Bob&lt;1&gt;');
 
   jest
-    .spyOn(ignoredUsers, 'getIgnoredUsersByTelegramIdCached')
+    .spyOn(ignoredUsers, 'findIgnoredUsersByTelegramId')
     .mockResolvedValue([{ id: 'u-1', username: 'user<x>&y' } as never]);
   const uHarness = createBotHarness();
   uHarness.bot.use(ignoredUsersMenu);
@@ -341,13 +340,13 @@ test('stale menu selections do not throw on null session values', async () => {
     .spyOn(trackedUsers, 'findTrackedUsersByTelegramId')
     .mockResolvedValue([{ id: 'u1', username: 'alice', only_topics: false } as never]);
   jest.spyOn(trackedUsers, 'findOneTrackedUser').mockResolvedValue(undefined);
-  jest.spyOn(trackedTopics, 'getTrackedTopicsByTelegramIdCached').mockResolvedValue([
+  jest.spyOn(trackedTopics, 'findTrackedTopicsByTelegramId').mockResolvedValue([
     {
       topic_id: 5,
       post: { topic_id: 5, post_id: 50, title: 'Topic 5', author: 'bob', date: new Date() },
     } as never,
   ]);
-  jest.spyOn(trackedTopics, 'findTrackedTopicUsersCached').mockResolvedValue([]);
+  jest.spyOn(trackedTopics, 'findTrackedTopicUsers').mockResolvedValue([]);
   jest.spyOn(trackedTopics, 'findPostByTrackedTopic').mockResolvedValue(undefined);
 
   for (const [menu, label, fallbackText] of [
