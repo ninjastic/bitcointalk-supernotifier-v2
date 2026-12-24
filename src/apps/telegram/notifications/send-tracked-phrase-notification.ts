@@ -46,10 +46,7 @@ export async function sendTrackedPhraseNotification({
     dedupe_key: notificationDedupeKey.post(telegramId, post.post_id),
     type: NotificationType.TRACKED_PHRASE,
     telegram_id: telegramId,
-    metadata: {
-      post_id: post.post_id,
-      phrase,
-    },
+    metadata: { telegram_message_id: sentMessage.message_id, post_id: post.post_id, phrase },
   });
 
   return true;

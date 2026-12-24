@@ -45,7 +45,7 @@ export async function sendTrackedTopicNotification({
     dedupe_key: notificationDedupeKey.post(telegramId, postId),
     type: NotificationType.TRACKED_TOPIC,
     telegram_id: telegramId,
-    metadata: { post_id: postId },
+    metadata: { telegram_message_id: sentMessage.message_id, post_id: postId },
   });
 
   return true;

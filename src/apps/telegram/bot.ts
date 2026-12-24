@@ -26,7 +26,6 @@ import authCommand from './commands/authCommand';
 import devCommand from './commands/dev';
 import helpCommand from './commands/helpCommand';
 import infoCommand from './commands/infoCommand';
-import newNotificationsCommand from './commands/newNotificationsCommand';
 import lengthCommand from './commands/lengthCommand';
 import menuCommand from './commands/menuCommand';
 import minPostsCommand from './commands/minPostsCommand';
@@ -46,6 +45,7 @@ import {
 } from './conversations/editPreferenceConversation';
 import { setupConversation, uidHelpInlineMenu } from './conversations/setupConversation';
 import { mainMenu } from './menus/mainMenu';
+import { handleNotificationActions } from './commands/actionsCommand';
 import { handleUndo } from './callbacks/handle-undo';
 import { handleAlertConfirmation } from './callbacks/handle-alert-confirmation';
 import { handleTrackTopicRepliesMenu } from './callbacks/handle-track-topic-replies';
@@ -163,13 +163,13 @@ class TelegramBot {
     handleAlertConfirmation(this.instance);
     handleTrackTopicRepliesMenu(this.instance);
     handleUndo(this.instance);
+    handleNotificationActions(this.instance);
   }
 
   commands(): void {
     this.instance.command('start', startCommand);
     this.instance.command('help', helpCommand);
     this.instance.command('menu', menuCommand);
-    this.instance.command('newnotifications', newNotificationsCommand);
     this.instance.command('alert', alertCommand);
     this.instance.hears(/\/?setmerit (.*)/i, setMeritCommand);
     this.instance.hears(/\/?alt (.*)/i, altCommand);
@@ -190,12 +190,12 @@ class TelegramBot {
         description: 'Sends the menu in a message',
       },
       {
-        command: 'help',
-        description: 'Sends the help message',
+        command: 'actions',
+        description: 'Reply to a post alert to manage tracking and ignores',
       },
       {
-        command: 'newnotifications',
-        description: 'Toggles new notification formatting',
+        command: 'help',
+        description: 'Sends the help message',
       },
     ];
 

@@ -1,9 +1,22 @@
 import type { NotificationByType, NotificationMetadataByType } from '##/platform/db/types';
 
-import { eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import { db } from '##/platform/db/client';
-import { notifications } from '##/platform/db/schema';
+import {
+  boards,
+  notifications,
+  posts,
+  topics,
+  trackedUsers,
+  ignoredUsers,
+  trackedTopics,
+  ignoredTopics,
+  trackedBoards,
+  ignoredBoards,
+  trackedPhrases,
+} from '##/platform/db/schema';
 import { NotificationType } from '##/platform/db/types';
 
 export { NotificationType };
@@ -122,4 +135,94 @@ export async function getNotificationCounts(): Promise<{
   }
 
   return { mentions, merits, total: mentions + merits };
+}
+
+export async function findNotificationPost(telegramId: string, ref: number | string) {
+  const openingPost = alias(posts, 'opening_post');
+  // Replies identify a message within a chat. Buttons carry the notification UUID.
+  const [post] = await db
+    .select({
+      id: notifications.id,
+      type: notifications.type,
+      phrase: sql<string | null>`${notifications.metadata}->>'phrase'`,
+      phraseId: trackedPhrases.id,
+      trackedAuthor: trackedUsers.username,
+      ignoredAuthor: ignoredUsers.username,
+      trackedTopic: trackedTopics.id,
+      ignoredTopic: ignoredTopics.id,
+      trackedBoard: trackedBoards.id,
+      ignoredBoard: ignoredBoards.id,
+      author: posts.author,
+      topicId: posts.topic_id,
+      title: posts.title,
+      topicTitle: openingPost.title,
+      boardId: boards.board_id,
+      boardName: boards.name,
+    })
+    .from(notifications)
+    .innerJoin(posts, sql`${posts.post_id} = (${notifications.metadata}->>'post_id')::integer`)
+    .leftJoin(topics, eq(topics.topic_id, posts.topic_id))
+    .leftJoin(openingPost, eq(openingPost.post_id, topics.post_id))
+    .leftJoin(boards, eq(boards.board_id, posts.board_id))
+    .leftJoin(
+      trackedUsers,
+      and(
+        eq(trackedUsers.telegram_id, notifications.telegram_id),
+        sql`lower(btrim(${trackedUsers.username})) = lower(btrim(${posts.author}))`,
+      ),
+    )
+    .leftJoin(
+      ignoredUsers,
+      and(
+        eq(ignoredUsers.telegram_id, notifications.telegram_id),
+        sql`lower(btrim(${ignoredUsers.username})) = lower(btrim(${posts.author}))`,
+      ),
+    )
+    .leftJoin(
+      trackedTopics,
+      and(
+        eq(trackedTopics.telegram_id, notifications.telegram_id),
+        eq(trackedTopics.topic_id, posts.topic_id),
+      ),
+    )
+    .leftJoin(
+      ignoredTopics,
+      and(
+        eq(ignoredTopics.telegram_id, notifications.telegram_id),
+        eq(ignoredTopics.topic_id, posts.topic_id),
+      ),
+    )
+    .leftJoin(
+      trackedBoards,
+      and(
+        eq(trackedBoards.telegram_id, notifications.telegram_id),
+        eq(trackedBoards.board_id, boards.board_id),
+      ),
+    )
+    .leftJoin(
+      ignoredBoards,
+      and(
+        eq(ignoredBoards.telegram_id, notifications.telegram_id),
+        eq(ignoredBoards.board_id, boards.board_id),
+      ),
+    )
+    .leftJoin(
+      trackedPhrases,
+      and(
+        eq(trackedPhrases.telegram_id, notifications.telegram_id),
+        eq(notifications.type, 'tracked_phrase'),
+        sql`lower(btrim(${trackedPhrases.phrase})) = lower(btrim(${notifications.metadata}->>'phrase'))`,
+      ),
+    )
+    .where(
+      and(
+        eq(notifications.telegram_id, telegramId),
+        sql`${notifications.metadata} ? 'telegram_message_id'`,
+        typeof ref === 'number'
+          ? sql`${notifications.metadata}->>'telegram_message_id' = ${String(ref)}`
+          : eq(notifications.id, ref),
+      ),
+    )
+    .limit(1);
+  return post;
 }

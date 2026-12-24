@@ -49,7 +49,11 @@ export async function sendTrackedBoardNotification({
     dedupe_key: notificationDedupeKey.post(telegramId, postId),
     type: NotificationType.TRACKED_BOARD,
     telegram_id: telegramId,
-    metadata: { post_id: postId, board_id: trackedBoard.board_id },
+    metadata: {
+      telegram_message_id: sentMessage.message_id,
+      post_id: postId,
+      board_id: trackedBoard.board_id,
+    },
   });
 
   return true;

@@ -30,6 +30,8 @@ Before rollout, inspect historical `nuke_user` entries with invalid user IDs and
 
 Run `bun run db:migrate` before starting the updated workers. Migration `0004_unique_tracked_phrases` keeps the earliest spelling of each phrase per chat and removes duplicates that differ only by case or surrounding spaces. Back up the database before rollout if you need to retain those duplicate rows.
 
+Reply to a new Telegram post notification with `/actions` to see why it arrived and manage its author, topic or board. The matching rule appears first. Phrase alerts also let you stop tracking the matched phrase. Removed rules can be restored with Undo for 30 seconds. Author tracking covers all posts. Board tracking covers new topics on that board only. Explicit tracking can override ignores. Manage existing rules in `/menu`. Alerts sent before this feature was enabled lack the Telegram message ID needed for lookup.
+
 From **/menu → Notify me about...**, choose a list and tap **Add new**. Send a phrase, a forum username, or a BitcoinTalk board or topic URL or numeric ID. In groups, the admin who started the request must reply directly to the prompt in the same thread. Boards can include descendants. Users can be tracked for all posts or new topics only.
 
 **Cancel** or `/cancel` returns to the list. `/menu` exits to the main menu. Each prompt expires after five minutes. The bot removes its prompts and schedules status messages for deletion after 30 seconds. User messages stay in the chat.

@@ -6,6 +6,7 @@ import { db } from '##/platform/db/client';
 import {
   createNotification,
   findExistingNotificationKeys,
+  findNotificationPost,
   getNotificationCounts,
   notificationDedupeKey,
   NotificationType,
@@ -138,6 +139,24 @@ describe('notifications domain', () => {
     const result = await findExistingNotificationKeys(keys);
     expect(paramsSizes).toEqual([500, 5]);
     expect(result).toEqual(new Set(['post-1-0', 'post-1-500']));
+  });
+
+  test('reply and button lookups both require a post alert in the current chat', async () => {
+    const where = jest.fn().mockReturnValue({ limit: async () => [] });
+    const query = { from: () => query, innerJoin: () => query, leftJoin: () => query, where };
+    jest.spyOn(db, 'select').mockReturnValue(query as never);
+    const id = crypto.randomUUID();
+    await findNotificationPost('701', 15);
+    await findNotificationPost('702', id);
+    const [reply, callback] = where.mock.calls.map(([expr]) => dialect.sqlToQuery(expr));
+    for (const { sql } of [reply, callback]) {
+      expect(sql).toContain('"notifications"."telegram_id" = $1');
+      expect(sql).toContain("? 'telegram_message_id'");
+    }
+    expect(reply.sql).toContain("->>'telegram_message_id' = $2");
+    expect(reply.params).toEqual(['701', '15']);
+    expect(callback.sql).toContain('"notifications"."id" = $2');
+    expect(callback.params).toEqual(['702', id]);
   });
 
   test('getNotificationCounts groups merit vs non-merit notification types', async () => {

@@ -46,7 +46,11 @@ export async function sendTrackedUserNotification({
     dedupe_key: notificationDedupeKey.post(telegramId, post.post_id),
     type: NotificationType.TRACKED_USER,
     telegram_id: telegramId,
-    metadata: { post_id: post.post_id, author: post.author },
+    metadata: {
+      telegram_message_id: sentMessage.message_id,
+      post_id: post.post_id,
+      author: post.author,
+    },
   });
 
   return true;

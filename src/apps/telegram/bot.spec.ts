@@ -42,6 +42,7 @@ test('a queued alert is sent while command menu publication keeps failing', asyn
   const command = jest.spyOn(Bot.prototype, 'command');
   const bot = startBot();
   expect(command).toHaveBeenCalledWith('alert', expect.any(Function));
+  expect(command).not.toHaveBeenCalledWith('newnotifications', expect.any(Function));
 
   await jest.advanceTimersByTimeAsync(500);
   jest.spyOn(users, 'findUserByTelegramId').mockResolvedValue(undefined);
@@ -76,8 +77,8 @@ test('menu retries back off, honor retry_after and stop on success', async () =>
   startBot();
   expect(publish.mock.calls[0][0].map(({ command }) => command)).toEqual([
     'menu',
+    'actions',
     'help',
-    'newnotifications',
   ]);
   for (const delay of [1000, 2000, 10000]) {
     const attempts = publish.mock.calls.length;

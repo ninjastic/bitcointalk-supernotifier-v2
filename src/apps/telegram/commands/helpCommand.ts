@@ -13,6 +13,11 @@ async function helpCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
       description: 'Shows the cool menu.',
     },
     {
+      command: '/actions',
+      description:
+        'Reply to a post notification to see why it arrived and manage tracking and ignores.',
+    },
+    {
       command: '/alt USERNAME',
       description: 'Adds an alternative (extra) username for mention notifications.',
     },
@@ -28,10 +33,6 @@ async function helpCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
     {
       command: '/length XXX',
       description: 'Sets the maximum number of characters for the post preview on notifications.',
-    },
-    {
-      command: '/newnotifications [on|off]',
-      description: 'Toggles the new rich notification format.',
     },
     {
       command: '/reset',

@@ -52,6 +52,7 @@ export async function sendAdvancedMatchNotification({
     type: NotificationType.ADVANCED_MATCH,
     telegram_id: telegramId,
     metadata: {
+      telegram_message_id: sentMessage.message_id,
       post_id: post.post_id,
       advanced_match_id: advancedMatch.id,
     },

@@ -45,7 +45,11 @@ export async function sendMentionNotification({
     dedupe_key: notificationDedupeKey.post(user.telegram_id, post.post_id),
     type: NotificationType.POST_MENTION,
     telegram_id: user.telegram_id,
-    metadata: { post_id: post.post_id, history: false },
+    metadata: {
+      telegram_message_id: sentMessage.message_id,
+      post_id: post.post_id,
+      history: false,
+    },
   });
 
   return true;

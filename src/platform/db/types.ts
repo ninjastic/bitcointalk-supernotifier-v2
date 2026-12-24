@@ -130,8 +130,12 @@ export enum NotificationType {
   SIG_BAN_REMOVED = 'sig_ban_removed',
 }
 
-export interface PostMentionData {
+interface PostNotificationData {
   post_id: number;
+  telegram_message_id?: number;
+}
+
+export interface PostMentionData extends PostNotificationData {
   history: boolean;
 }
 
@@ -140,27 +144,21 @@ export interface MeritData {
   merit_id: string;
 }
 
-export interface TrackedTopicData {
-  post_id: number;
-}
+export type TrackedTopicData = PostNotificationData;
 
-export interface TrackedBoardData {
-  post_id: number;
+export interface TrackedBoardData extends PostNotificationData {
   board_id: number;
 }
 
-export interface TrackedUserData {
-  post_id: number;
+export interface TrackedUserData extends PostNotificationData {
   author: string;
 }
 
-export interface TrackedPhraseData {
-  post_id: number;
+export interface TrackedPhraseData extends PostNotificationData {
   phrase: string;
 }
 
-export interface AdvancedMatchData {
-  post_id: number;
+export interface AdvancedMatchData extends PostNotificationData {
   advanced_match_id: string;
 }
 
