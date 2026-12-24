@@ -236,7 +236,7 @@ export async function listRecentPosts(options: { limit?: number; query?: string 
       archive: posts.archive,
     })
     .from(posts)
-    .orderBy(desc(posts.created_at))
+    .orderBy(desc(posts.date))
     .limit(limit);
 
   const [postRows, boardsById] = await Promise.all([

@@ -226,7 +226,7 @@ export async function getAdminOverview(): Promise<AdminOverview> {
         checked: posts.checked,
       })
       .from(posts)
-      .orderBy(desc(posts.created_at))
+      .orderBy(desc(posts.date))
       .limit(1),
     db
       .select({
