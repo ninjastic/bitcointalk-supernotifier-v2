@@ -162,16 +162,70 @@ export async function setUserBlocked(telegramId: string): Promise<User> {
   return updated;
 }
 
+export const MAX_ALTERNATIVE_USERNAMES = 5;
+
 export async function setUserAlternativeUsername(
   telegramId: string,
   username: string,
 ): Promise<User> {
   const [updated] = await db
     .update(users)
-    .set({ alternative_usernames: [username] })
+    .set({ alternative_usernames: [username.trim()] })
     .where(eq(users.telegram_id, telegramId))
     .returning();
   return updated;
+}
+
+export async function addUserAlternativeUsername(
+  telegramId: string,
+  username: string,
+): Promise<{
+  status: 'created' | 'already_exists' | 'limit_reached' | 'not_found';
+  usernames: string[];
+}> {
+  const existing = await findUserByTelegramId(telegramId);
+  if (!existing) {
+    return { status: 'not_found', usernames: [] };
+  }
+
+  const trimmed = username.trim();
+  const current = existing.alternative_usernames ?? [];
+  if (current.some((entry) => entry.toLowerCase() === trimmed.toLowerCase())) {
+    return { status: 'already_exists', usernames: current };
+  }
+  if (current.length >= MAX_ALTERNATIVE_USERNAMES) {
+    return { status: 'limit_reached', usernames: current };
+  }
+
+  const usernames = [...current, trimmed];
+  await db
+    .update(users)
+    .set({ alternative_usernames: usernames })
+    .where(eq(users.telegram_id, telegramId));
+  return { status: 'created', usernames };
+}
+
+export async function removeUserAlternativeUsername(
+  telegramId: string,
+  username: string,
+): Promise<{ removed: boolean; usernames: string[] }> {
+  const existing = await findUserByTelegramId(telegramId);
+  if (!existing) {
+    return { removed: false, usernames: [] };
+  }
+
+  const target = username.trim().toLowerCase();
+  const current = existing.alternative_usernames ?? [];
+  const usernames = current.filter((entry) => entry.toLowerCase() !== target);
+  if (usernames.length === current.length) {
+    return { removed: false, usernames: current };
+  }
+
+  await db
+    .update(users)
+    .set({ alternative_usernames: usernames })
+    .where(eq(users.telegram_id, telegramId));
+  return { removed: true, usernames };
 }
 
 export async function updateUserNotification(

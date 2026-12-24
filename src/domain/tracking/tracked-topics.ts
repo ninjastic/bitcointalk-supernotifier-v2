@@ -245,9 +245,7 @@ export async function deleteTrackedTopicUser(
     .where(eq(trackedTopicsUsers.id, trackedTopicUser.id))
     .returning({ id: trackedTopicsUsers.id });
 
-  await cache.invalidateByPrefix(
-    `trackedTopics:${trackedTopicUser.telegram_id}:${trackedTopicUser.tracked_topic_id}:*`,
-  );
+  await cache.invalidateByPrefix(`trackedTopics:${trackedTopicUser.telegram_id}:*`);
 
   return { affected: deleted.length };
 }

@@ -1,8 +1,11 @@
 import { afterEach, expect, jest, test } from 'bun:test';
 import { Bot, InlineKeyboard } from 'grammy';
 import type { InlineKeyboardMarkup, Update, BotFullInfo } from 'grammy/types';
+import * as ignoredBoards from '##/domain/tracking/ignored-boards';
+import * as ignoredTopics from '##/domain/tracking/ignored-topics';
 import * as topics from '##/domain/tracking/tracked-topics';
 import * as trackedUsers from '##/domain/tracking/tracked-users';
+import * as ignoredUsers from '##/domain/users/ignored-users';
 import * as users from '##/domain/users/users';
 import * as redis from '##/platform/cache/cache';
 import logger from '##/platform/logger';
@@ -242,4 +245,46 @@ test('removing an advanced rule preserves every filter for Undo', async () => {
       authors: ['sam'],
     },
   });
+});
+
+test.each([
+  ['ignored_board', { kind: 'ignored_board', board_id: 9 }],
+  ['ignored_topic', { kind: 'ignored_topic', topic_id: 42 }],
+  ['ignored_user', { kind: 'ignored_user', username: 'spammer' }],
+  ['topic_author', { kind: 'topic_author', topic_id: 42, username: 'alice' }],
+] as const)('undo restores %s and maps duplicates cleanly', async (_label, payload) => {
+  const { calls, tap } = fixture();
+  const addBoard = jest
+    .spyOn(ignoredBoards, 'batchAddIgnoredBoards')
+    .mockResolvedValue({ status: 'already_tracked' });
+  const addTopic = jest
+    .spyOn(ignoredTopics, 'addIgnoredTopic')
+    .mockRejectedValue(new Error('Topic already being ignored.'));
+  const addUser = jest
+    .spyOn(ignoredUsers, 'addIgnoredUser')
+    .mockRejectedValue(new Error('User already being ignored.'));
+  const addAuthor = jest
+    .spyOn(topics, 'createTrackedTopicUser')
+    .mockRejectedValue(new Error('User already exists in the specified tracked topic'));
+
+  jest.spyOn(redis, 'getRedisClient').mockReturnValue({
+    getdel: async () => JSON.stringify(payload),
+  } as never);
+
+  await tap('undo:' + crypto.randomUUID());
+  expect(calls.map((c) => c.method)).toEqual(['answerCallbackQuery', 'deleteMessage']);
+  expect(calls[0].text).toContain('current settings were kept');
+  if (payload.kind === 'ignored_board') {
+    expect(addBoard).toHaveBeenCalledWith([{ telegram_id: '701', board_id: 9 }]);
+  } else if (payload.kind === 'ignored_topic') {
+    expect(addTopic).toHaveBeenCalledWith(42, '701');
+  } else if (payload.kind === 'ignored_user') {
+    expect(addUser).toHaveBeenCalledWith('spammer', '701');
+  } else if (payload.kind === 'topic_author') {
+    expect(addAuthor).toHaveBeenCalledWith({
+      telegram_id: '701',
+      topic_id: 42,
+      username: 'alice',
+    });
+  }
 });

@@ -1,6 +1,4 @@
-import type { StatelessQuestion } from '@grammyjs/stateless-question';
-import { scheduleDeletion } from '../feedback';
-import type { Menu } from '@grammyjs/menu';
+import type { Menu, MenuRange } from '@grammyjs/menu';
 import type { Conversation } from '@grammyjs/conversations';
 import type { InlineKeyboardButton } from 'grammy/types';
 
@@ -23,15 +21,26 @@ export async function replyHtmlMenu(ctx: IMenuContext, html: string, menu: Menu<
   });
 }
 
+export async function sendHtmlMenuToGeneral(
+  ctx: IMenuContext,
+  html: string,
+  menu: Menu<IMenuContext>,
+) {
+  await ctx.api.sendMessage(ctx.chat.id, html, {
+    parse_mode: 'HTML',
+    reply_markup: menu,
+  });
+}
+
 export async function replyHtmlMenuFromConversation(
   conversation: Conversation<IMenuContext, IMenuContext>,
   ctx: IMenuContext,
-  html: string | ((ctx: IMenuContext) => string),
+  html: string | ((ctx: IMenuContext) => string | Promise<string>),
   menu: Menu<IMenuContext>,
 ) {
   const data = await conversation.external(async (externalCtx) => {
     return {
-      html: typeof html === 'function' ? html(externalCtx) : html,
+      html: typeof html === 'function' ? await html(externalCtx) : html,
       inlineKeyboard: await renderMenu(menu, externalCtx),
     };
   });
@@ -121,20 +130,32 @@ export async function editRichMenu(ctx: IMenuContext, html: string, menu: Menu<I
   );
 }
 
-export async function retryQuestion(
-  ctx: IMenuContext,
-  question: StatelessQuestion<IMenuContext>,
-  hint: string,
-) {
-  const prompt = await question.replyWithHTML(ctx, hint);
-  await scheduleDeletion(prompt.chat.id, prompt.message_id);
+export function clampPage(page: number | undefined, totalPages: number): number {
+  if (totalPages <= 1) return 0;
+  return Math.min(Math.max(0, page ?? 0), totalPages - 1);
 }
 
-export function topicIdFromReply(ctx: IMenuContext) {
-  const id = Number(
-    ctx.message.text
-      ?.trim()
-      .match(/^(?:https?:\/\/)?(?:www\.)?bitcointalk\.org\/index\.php\?topic=(\d+)/i)?.[1],
+export function addPaginationRow(
+  range: MenuRange<IMenuContext>,
+  page: number,
+  totalPages: number,
+  onPage: (ctx: IMenuContext, nextPage: number) => void,
+): void {
+  if (totalPages <= 1) return;
+  if (page > 0) {
+    range.text('◀️ Prev', (menuCtx) => {
+      onPage(menuCtx, page - 1);
+      menuCtx.menu.update();
+    });
+  }
+  range.text(`${page + 1}/${totalPages}`, (menuCtx) =>
+    menuCtx.answerCallbackQuery(`Page ${page + 1} of ${totalPages}`),
   );
-  return Number.isSafeInteger(id) && id > 0 ? id : null;
+  if (page < totalPages - 1) {
+    range.text('Next ▶️', (menuCtx) => {
+      onPage(menuCtx, page + 1);
+      menuCtx.menu.update();
+    });
+  }
+  range.row();
 }

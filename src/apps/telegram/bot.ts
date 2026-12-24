@@ -32,19 +32,19 @@ import menuCommand from './commands/menuCommand';
 import minPostsCommand from './commands/minPostsCommand';
 import resetCommand from './commands/resetCommand';
 import setMeritCommand from './commands/setMeritCommand';
-import startCommand from './commands/startCommand';
-import addIgnoredBoardConversation, {
-  cancelAddIgnoredBoardPromptInlineMenu,
-  confirmAddIgnoredBoardInlineMenu,
-} from './conversations/addIgnoredBoardConversation';
+import startCommand, { handleStartCallbacks } from './commands/startCommand';
 import addAdvancedMatchConversation from './conversations/addAdvancedMatchConversation';
 import {
   addTrackingConversation,
   expiredTrackingButton,
   trackingButtonPattern,
 } from './conversations/addTrackingConversation';
+import {
+  editPreferenceConversation,
+  expiredPreferenceButton,
+  preferenceButtonPattern,
+} from './conversations/editPreferenceConversation';
 import { setupConversation, uidHelpInlineMenu } from './conversations/setupConversation';
-import { setupQuestionMiddlewares } from './menus';
 import { mainMenu } from './menus/mainMenu';
 import { handleUndo } from './callbacks/handle-undo';
 import { handleAlertConfirmation } from './callbacks/handle-alert-confirmation';
@@ -98,7 +98,6 @@ class TelegramBot {
     this.conversations();
     this.inlineMenus();
     this.menus();
-    this.questions();
     this.commands();
     this.errorHandler();
 
@@ -164,6 +163,7 @@ class TelegramBot {
           ctx.session.onlyDirectMentions = user.enable_only_direct_mentions;
           ctx.session.ignoreNestedQuotes = user.enable_ignore_nested_quotes;
           ctx.session.newNotifications = user.enable_new_notifications;
+          ctx.session.alternative_usernames = user.alternative_usernames;
           ctx.session.isGroup = ctx.chat.type !== 'private';
         }
       }
@@ -229,18 +229,11 @@ class TelegramBot {
     this.instance.use(mainMenu);
   }
 
-  questions(): void {
-    setupQuestionMiddlewares(this.instance);
-  }
-
   inlineMenus(): void {
+    handleStartCallbacks(this.instance);
     this.instance.callbackQuery(trackingButtonPattern, expiredTrackingButton);
-    this.instance.use(
-      uidHelpInlineMenu,
-      confirmAddIgnoredBoardInlineMenu,
-      cancelAddIgnoredBoardPromptInlineMenu,
-      hardResetConfirmInlineMenu,
-    );
+    this.instance.callbackQuery(preferenceButtonPattern, expiredPreferenceButton);
+    this.instance.use(uidHelpInlineMenu, hardResetConfirmInlineMenu);
   }
 
   conversations(): void {
@@ -266,6 +259,7 @@ class TelegramBot {
         // Retire saved conversations with the old, incompatible replay format.
         await ctx.conversation.exit('addTrackedBoard');
         await ctx.conversation.exit('addTrackedUser');
+        await ctx.conversation.exit('addIgnoredBoard');
         await next();
       },
       createConversation(setupConversation, {
@@ -273,14 +267,7 @@ class TelegramBot {
         plugins: [hydrate(), uidHelpInlineMenu],
       }),
       createConversation(addTrackingConversation, { id: 'addTracking' }),
-      createConversation(addIgnoredBoardConversation, {
-        id: 'addIgnoredBoard',
-        plugins: [
-          hydrate(),
-          cancelAddIgnoredBoardPromptInlineMenu,
-          confirmAddIgnoredBoardInlineMenu,
-        ],
-      }),
+      createConversation(editPreferenceConversation, { id: 'editPreference' }),
       createConversation(addAdvancedMatchConversation, {
         id: 'addAdvancedMatch',
         plugins: [hydrate()],

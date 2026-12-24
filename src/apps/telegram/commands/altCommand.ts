@@ -1,3 +1,4 @@
+import escape from 'escape-html';
 import { replyTemporarily } from '../feedback';
 import type { HearsContext } from 'grammy';
 
@@ -13,8 +14,9 @@ async function altCommand(ctx: HearsContext<IMenuContext>): Promise<void> {
     await replyTemporarily(ctx, 'Enter a forum username. Try /alt username.');
   } else {
     await setUserAlternativeUsername(String(telegram_id), value);
+    ctx.session.alternative_usernames = [value];
 
-    await ctx.reply(`Done! Your alternative username is now: <b>${value}</b>`, {
+    await ctx.reply(`Done! Your alternative username is now: <b>${escape(value)}</b>`, {
       parse_mode: 'HTML',
     });
   }

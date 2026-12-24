@@ -4,17 +4,23 @@ import { hydrate } from '@grammyjs/hydrate';
 import { Bot } from 'grammy';
 import type { BotFullInfo, Update } from 'grammy/types';
 import * as forum from '##/domain/posts/boards';
+import * as ignoredBoards from '##/domain/tracking/ignored-boards';
+import * as ignoredTopics from '##/domain/tracking/ignored-topics';
 import * as phrases from '##/domain/tracking/tracked-phrases';
 import * as topics from '##/domain/tracking/tracked-topics';
 import * as boards from '##/domain/tracking/tracked-boards';
 import * as users from '##/domain/tracking/tracked-users';
+import * as ignoredUsers from '##/domain/users/ignored-users';
 import * as queue from '##/platform/queues/telegram';
 import logger from '##/platform/logger';
 import type IMenuContext from '../types/IMenuContext';
+import ignoredBoardsMenu from '../menus/ignoredBoardsMenu';
+import ignoredTopicsMenu from '../menus/ignoredTopicsMenu';
+import ignoredUsersMenu from '../menus/ignoredUsersMenu';
 import { mainMenu } from '../menus/mainMenu';
 import trackedBoardsMenu from '../menus/trackedBoardsMenu';
 import trackedPhrasesMenu from '../menus/trackedPhrasesMenu';
-import trackedTopicsMenu from '../menus/trackedTopicsMenu';
+import trackedTopicsMenu, { trackedTopicAuthorsMenu } from '../menus/trackedTopicsMenu';
 import trackedUsersMenu from '../menus/trackedUsersMenu';
 import {
   addTrackingConversation,
@@ -29,6 +35,11 @@ const menus = {
   topic: trackedTopicsMenu,
   board: trackedBoardsMenu,
   user: trackedUsersMenu,
+  ignoredBoard: ignoredBoardsMenu,
+  ignoredTopic: ignoredTopicsMenu,
+  ignoredUser: ignoredUsersMenu,
+  topicAuthor: trackedTopicAuthorsMenu,
+  topicSearch: trackedTopicsMenu,
 };
 type Call = {
   method: string;
@@ -46,10 +57,29 @@ async function open(kind: keyof typeof menus, group = false, thread = group ? 7 
   const add = jest.fn().mockResolvedValue({});
   jest.spyOn(queue, 'getTelegramQueue').mockReturnValue({ add } as never);
   jest.spyOn(phrases, 'findTrackedPhrasesByTelegramId').mockResolvedValue([]);
-  jest.spyOn(topics, 'getTrackedTopicsByTelegramIdCached').mockResolvedValue([]);
+  jest.spyOn(topics, 'getTrackedTopicsByTelegramIdCached').mockResolvedValue(
+    kind === 'topicSearch'
+      ? [
+          {
+            topic_id: 55,
+            post: { topic_id: 55, post_id: 550, title: 'Bitcoin fees' },
+          } as never,
+        ]
+      : [],
+  );
   jest.spyOn(topics, 'findTrackedTopicUsersCached').mockResolvedValue([]);
   jest.spyOn(boards, 'findTrackedBoardsByTelegramId').mockResolvedValue([]);
   jest.spyOn(users, 'findTrackedUsersByTelegramId').mockResolvedValue([]);
+  jest.spyOn(ignoredBoards, 'findIgnoredBoardsByTelegramId').mockResolvedValue([]);
+  jest.spyOn(ignoredTopics, 'getIgnoredTopicsByTelegramIdCached').mockResolvedValue([]);
+  jest.spyOn(ignoredUsers, 'getIgnoredUsersByTelegramIdCached').mockResolvedValue([]);
+  jest.spyOn(topics, 'findPostByTrackedTopic').mockResolvedValue({
+    topic_id: 55,
+    post_id: 550,
+    title: 'Topic 55',
+    author: 'satoshi',
+    date: new Date('2026-01-01T00:00:00Z'),
+  } as never);
   const calls: Call[] = [];
   const chat = group
     ? { id: -901, type: 'supergroup' as const, title: 'Test' }
@@ -75,7 +105,11 @@ async function open(kind: keyof typeof menus, group = false, thread = group ? 7 
       }) as never,
     },
   });
-  const session = { page: 3, trackedTopicsSearch: 'previous' } as IMenuContext['session'];
+  const session = {
+    page: 3,
+    trackedTopicsSearch: kind === 'topicSearch' ? null : 'previous',
+    selectedTrackedTopicId: 55,
+  } as IMenuContext['session'];
   bot.use(async (ctx, next) => {
     ctx.session = session;
     await next();
@@ -150,7 +184,11 @@ async function open(kind: keyof typeof menus, group = false, thread = group ? 7 
     return tap(button.callback_data, prompt.message_id, actor);
   };
   await tap('open', 1);
-  await click('✨ Add new');
+  if (kind === 'topicSearch') {
+    await click('🔎 Search');
+  } else {
+    await click('✨ Add new');
+  }
   return {
     calls,
     send,
@@ -435,4 +473,76 @@ test('errors end the flow without exposing internal details', async () => {
   expect(JSON.stringify(calls)).not.toContain('internal details');
   expect(calls.some((c) => c.text?.includes('Could not confirm'))).toBe(true);
   expect(last().text).toContain('Tracked Phrases');
+});
+
+test('ignoredBoard supports single and child boards and expires legacy ibc/ibx buttons', async () => {
+  jest.spyOn(forum, 'getBoardWithChildren').mockResolvedValue([
+    { board_id: 1, name: 'Parent & News', parent_id: null },
+    { board_id: 2, name: 'Child', parent_id: 1 },
+  ]);
+  const save = jest
+    .spyOn(ignoredBoards, 'batchAddIgnoredBoards')
+    .mockResolvedValue({ status: 'created', item: [{} as never] });
+  const { send, click, tap, last, calls } = await open('ignoredBoard');
+  await tap('ibc/0/0/yes/', 10);
+  await tap('ibx/0/0//', 11);
+  expect(calls.filter((c) => c.text?.includes('prompt expired'))).toHaveLength(2);
+  await send('https://bitcointalk.org/index.php?board=1.0');
+  await click('Include child boards (1)');
+  expect(save).toHaveBeenCalledWith([
+    { telegram_id: '701', board_id: 1 },
+    { telegram_id: '701', board_id: 2 },
+  ]);
+  expect(calls.some((c) => c.text?.includes('1 already ignored'))).toBe(true);
+  expect(last().text).toContain('Ignored Boards');
+});
+
+test('ignoredTopic accepts ID and handles duplicates', async () => {
+  const add = jest
+    .spyOn(ignoredTopics, 'addIgnoredTopic')
+    .mockResolvedValueOnce({ post: { title: 'Noisy topic' } } as never)
+    .mockRejectedValueOnce(new Error('Topic already being ignored.'));
+  const first = await open('ignoredTopic');
+  await first.send('123');
+  expect(add).toHaveBeenCalledWith(123, '701');
+  expect(first.last().text).toContain('Ignored Topics');
+  const second = await open('ignoredTopic');
+  await second.send('https://bitcointalk.org/index.php?topic=123.0');
+  expect(second.calls.some((c) => c.text?.includes('already ignoring this topic'))).toBe(true);
+});
+
+test('ignoredUser handles duplicates and updates list', async () => {
+  jest
+    .spyOn(ignoredUsers, 'addIgnoredUser')
+    .mockRejectedValueOnce(new Error('User already being ignored.'));
+  const { send, calls, last } = await open('ignoredUser');
+  await send('Spammer');
+  expect(calls.some((c) => c.text?.includes('already ignoring this user'))).toBe(true);
+  expect(last().text).toContain('Ignored Users');
+});
+
+test('topicAuthor adds whitelisted author and handles duplicates', async () => {
+  const create = jest
+    .spyOn(topics, 'createTrackedTopicUser')
+    .mockResolvedValueOnce({} as never)
+    .mockRejectedValueOnce(new Error('User already exists in the specified tracked topic'));
+  const { send, last } = await open('topicAuthor');
+  await send(' Alice ');
+  expect(create).toHaveBeenCalledWith({
+    telegram_id: '701',
+    topic_id: 55,
+    username: 'alice',
+  });
+  expect(last().text).toContain('Selected Topic:');
+  const second = await open('topicAuthor');
+  await second.send('alice');
+  expect(second.calls.some((c) => c.text?.includes('already added this user'))).toBe(true);
+});
+
+test('topicSearch updates trackedTopicsSearch and resets page', async () => {
+  const { send, session, last } = await open('topicSearch');
+  await send('fees');
+  expect(session.trackedTopicsSearch).toBe('fees');
+  expect(session.page).toBe(0);
+  expect(last().text).toContain('Tracked Topics');
 });

@@ -1,36 +1,35 @@
 import escape from 'escape-html';
 import { Menu } from '@grammyjs/menu';
-import { offerUndo } from '../callbacks/handle-undo';
-import { StatelessQuestion } from '@grammyjs/stateless-question';
 import { format } from 'date-fns';
 
 import {
-  createTrackedTopicUser,
   deleteTrackedTopicUser,
   findPostByTrackedTopic,
   findTrackedTopicUsersCached,
   getTrackedTopicsByTelegramIdCached,
   removeTrackedTopic,
 } from '##/domain/tracking/tracked-topics';
-import logger from '##/platform/logger';
 
+import { offerUndo } from '../callbacks/handle-undo';
 import type IMenuContext from '../types/IMenuContext';
 
-import { replyTemporarily } from '../feedback';
-import { editHtml, editHtmlMenu, replyHtmlMenu, retryQuestion } from './menu-utils';
+import { addPaginationRow, clampPage, editHtml, editHtmlMenu } from './menu-utils';
 
 export const TRACKED_TOPICS_MENU_HTML =
   '<b>Tracked Topics</b>\n\nAdd or remove topics so you get notified of new replies.\n\n<code>* Topic with whitelisted users</code>';
 
-async function getTopicInfo(topicId: number) {
+async function getTopicInfo(topicId: number | null | undefined) {
+  if (topicId == null) return undefined;
   return findPostByTrackedTopic(topicId);
 }
 
-async function trackedTopicInfoHtml(ctx: IMenuContext) {
-  const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
+async function trackedTopicInfoHtml(ctx: IMenuContext): Promise<string | null> {
+  const topicId = ctx.session.selectedTrackedTopicId;
+  const post = await getTopicInfo(topicId);
+  if (!post || topicId == null) return null;
   const users = await findTrackedTopicUsersCached({
     telegram_id: String(ctx.chat.id),
-    topic_id: ctx.session.selectedTrackedTopicId,
+    topic_id: topicId,
   });
   const usersMessage = users.reduce(
     (p, c, i) =>
@@ -50,8 +49,9 @@ async function trackedTopicInfoHtml(ctx: IMenuContext) {
   ].join('\n');
 }
 
-async function trackedTopicAuthorsHtml(ctx: IMenuContext) {
+export async function trackedTopicAuthorsHtml(ctx: IMenuContext): Promise<string | null> {
   const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
+  if (!post) return null;
   const formattedDate = format(new Date(post.date), 'Pp');
   return [
     '<b>Selected Topic:</b>',
@@ -64,110 +64,162 @@ async function trackedTopicAuthorsHtml(ctx: IMenuContext) {
   ].join('\n');
 }
 
-async function trackedTopicUserInfoHtml(ctx: IMenuContext) {
+async function trackedTopicUserInfoHtml(ctx: IMenuContext): Promise<string | null> {
   const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
-  return `🏷️ <b>Topic:</b> ${escape(post.title)}\n\n👤 <b>User:</b> ${escape(ctx.session.selectedTrackedTopicUser)}`;
+  const username = ctx.session.selectedTrackedTopicUser;
+  if (!post || !username) return null;
+  return `🏷️ <b>Topic:</b> ${escape(post.title)}\n\n👤 <b>User:</b> ${escape(username)}`;
 }
 
 const confirmRemoveTrackedTopicUser = new Menu<IMenuContext>('ttur')
   .text('Yes, do it!', async (ctx) => {
+    const topicId = ctx.session.selectedTrackedTopicId;
+    const username = ctx.session.selectedTrackedTopicUser;
+    if (topicId == null || !username) {
+      ctx.session.selectedTrackedTopicUser = null;
+      await editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
+      return;
+    }
+
     const trackedTopicUser = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
-      topic_id: ctx.session.selectedTrackedTopicId,
-      username: ctx.session.selectedTrackedTopicUser,
+      topic_id: topicId,
+      username,
     });
-    await deleteTrackedTopicUser(trackedTopicUser[0]);
+    const entry = trackedTopicUser[0];
+    if (entry) {
+      await deleteTrackedTopicUser(entry);
+    }
     ctx.session.selectedTrackedTopicUser = null;
-    await editHtmlMenu(ctx, await trackedTopicAuthorsHtml(ctx), trackedTopicAuthorsMenu);
+    const authorsHtml = await trackedTopicAuthorsHtml(ctx);
+    await Promise.all([
+      authorsHtml
+        ? editHtmlMenu(ctx, authorsHtml, trackedTopicAuthorsMenu)
+        : editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu),
+      entry && offerUndo(ctx, { kind: 'topic_author', topic_id: topicId, username }, username),
+    ]);
   })
   .row()
   .back('No, go back!', async (ctx) => {
-    await editHtml(ctx, await trackedTopicUserInfoHtml(ctx));
+    const html = await trackedTopicUserInfoHtml(ctx);
+    if (!html) {
+      ctx.session.selectedTrackedTopicUser = null;
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, html);
   });
 
 const trackedTopicUsersInfoMenu = new Menu<IMenuContext>('ttui')
   .submenu('🗑️ Remove User', 'ttur', async (ctx) => {
-    await editHtml(
-      ctx,
-      `Are you sure you want to remove the user: <b>${escape(ctx.session.selectedTrackedTopicUser)}</b>?`,
-    );
+    const username = ctx.session.selectedTrackedTopicUser;
+    if (!username) {
+      ctx.menu.nav('tta');
+      const authorsHtml = await trackedTopicAuthorsHtml(ctx);
+      await editHtml(ctx, authorsHtml ?? TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, `Are you sure you want to remove the user: <b>${escape(username)}</b>?`);
   })
   .row()
   .back('↩ Go Back', async (ctx) => {
     ctx.session.selectedTrackedTopicUser = null;
-    await editHtml(ctx, await trackedTopicAuthorsHtml(ctx));
+    const authorsHtml = await trackedTopicAuthorsHtml(ctx);
+    if (!authorsHtml) {
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, authorsHtml);
   });
 
-const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
+export const trackedTopicAuthorsMenu = new Menu<IMenuContext>('tta')
   .dynamic(async (ctx, range) => {
+    const topicId = ctx.session.selectedTrackedTopicId;
+    if (topicId == null) return;
     const users = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
-      topic_id: ctx.session.selectedTrackedTopicId,
+      topic_id: topicId,
     });
-    const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(users.length / 5));
+    const page = clampPage(ctx.session.page, totalPages);
+    ctx.session.page = page;
 
     for (const user of users.slice(page * 5, (page + 1) * 5)) {
       range
         .submenu({ text: user.username, payload: user.username }, 'ttui', async (menuCtx) => {
           menuCtx.session.selectedTrackedTopicUser = menuCtx.match;
-          await editHtml(menuCtx, await trackedTopicUserInfoHtml(menuCtx));
+          const html = await trackedTopicUserInfoHtml(menuCtx);
+          if (!html) {
+            menuCtx.session.selectedTrackedTopicUser = null;
+            menuCtx.menu.nav('ttm');
+            await editHtml(menuCtx, TRACKED_TOPICS_MENU_HTML);
+            return;
+          }
+          await editHtml(menuCtx, html);
         })
         .row();
     }
 
-    if (totalPages > 1) {
-      if (page > 0)
-        range.text('◀️ Prev', (menuCtx) => {
-          menuCtx.session.page = page - 1;
-          menuCtx.menu.update();
-        });
-      range.text(`${page + 1}/${totalPages}`, (menuCtx) =>
-        menuCtx.answerCallbackQuery(`Page ${page + 1} of ${totalPages}`),
-      );
-      if (page < totalPages - 1)
-        range.text('Next ▶️', (menuCtx) => {
-          menuCtx.session.page = page + 1;
-          menuCtx.menu.update();
-        });
-      range.row();
-    }
+    addPaginationRow(range, page, totalPages, (menuCtx, nextPage) => {
+      menuCtx.session.page = nextPage;
+    });
   })
   .text('✨ Add new', async (ctx) => {
-    ctx.session.addTrackedTopicUserTopicId = ctx.session.selectedTrackedTopicId;
-    await addTrackedTopicUserQuestion.replyWithHTML(
-      ctx,
-      'What is the username of the user you want to add?',
-    );
+    const topicId = ctx.session.selectedTrackedTopicId;
+    if (topicId == null) {
+      await editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
+      return;
+    }
+    await ctx.conversation.enter('addTracking', 'topicAuthor', topicId);
   })
   .back('↩ Go Back', async (ctx) => {
-    await editHtml(ctx, await trackedTopicInfoHtml(ctx));
+    const html = await trackedTopicInfoHtml(ctx);
+    if (!html) {
+      ctx.session.selectedTrackedTopicId = null;
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, html);
   });
 
 const confirmRemoveTrackedTopicMenu = new Menu<IMenuContext>('ttr')
   .text('Yes, do it!', async (ctx) => {
-    const removed = await removeTrackedTopic(
-      ctx.session.selectedTrackedTopicId,
-      String(ctx.chat.id),
-    );
+    const topicId = ctx.session.selectedTrackedTopicId;
+    if (topicId == null) {
+      await editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
+      return;
+    }
+    const removed = await removeTrackedTopic(topicId, String(ctx.chat.id)).catch(() => null);
     ctx.session.selectedTrackedTopicId = null;
     await Promise.all([
       editHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu),
-      offerUndo(
-        ctx,
-        { kind: 'topic', topic_id: removed.topic_id },
-        removed.post?.title ?? String(removed.topic_id),
-      ),
+      removed &&
+        offerUndo(
+          ctx,
+          { kind: 'topic', topic_id: removed.topic_id },
+          removed.post?.title ?? String(removed.topic_id),
+        ),
     ]);
   })
   .row()
   .back('No, go back!', async (ctx) => {
-    await editHtml(ctx, await trackedTopicInfoHtml(ctx));
+    const html = await trackedTopicInfoHtml(ctx);
+    if (!html) {
+      ctx.session.selectedTrackedTopicId = null;
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, html);
   });
 
 const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
   .dynamic(async (ctx, range) => {
     const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
+    if (!post) return;
     range
       .url(
         '🔗 Visit Topic',
@@ -177,11 +229,24 @@ const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
   })
   .submenu('👤 Whitelist Authors', 'tta', async (ctx) => {
     ctx.session.page = 0;
-    await editHtml(ctx, await trackedTopicAuthorsHtml(ctx));
+    const html = await trackedTopicAuthorsHtml(ctx);
+    if (!html) {
+      ctx.session.selectedTrackedTopicId = null;
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
+    await editHtml(ctx, html);
   })
   .row()
   .submenu('🗑️ Remove Topic', 'ttr', async (ctx) => {
     const post = await getTopicInfo(ctx.session.selectedTrackedTopicId);
+    if (!post) {
+      ctx.session.selectedTrackedTopicId = null;
+      ctx.menu.nav('ttm');
+      await editHtml(ctx, TRACKED_TOPICS_MENU_HTML);
+      return;
+    }
     await editHtml(
       ctx,
       `Are you sure you want to remove the tracked topic: <b>${escape(post.title)}</b>?`,
@@ -195,7 +260,9 @@ const trackedTopicInfoMenu = new Menu<IMenuContext>('tti')
 
 const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
   .dynamic(async (ctx, range) => {
-    const trackedTopics = await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id));
+    const trackedTopics = (await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id))).filter(
+      (topic) => Boolean(topic.post),
+    );
     const trackedTopicUsers = await findTrackedTopicUsersCached({
       telegram_id: String(ctx.chat.id),
     });
@@ -203,16 +270,16 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     const visibleTopics = search
       ? trackedTopics.filter(
           (topic) =>
-            topic.post.title.toLowerCase().includes(search) ||
+            topic.post!.title.toLowerCase().includes(search) ||
             String(topic.topic_id).includes(search),
         )
       : trackedTopics;
     const userTopicsWithWhitelist = trackedTopicUsers.map(
       (trackedUser) => trackedUser.tracked_topic_id,
     );
-    const page = ctx.session.page ?? 0;
     const totalPages = Math.max(1, Math.ceil(visibleTopics.length / 10));
-    const hasPagination = totalPages > 1;
+    const page = clampPage(ctx.session.page, totalPages);
+    ctx.session.page = page;
 
     if (!visibleTopics.length) {
       range.text(search ? 'No results' : 'No topics', (menuCtx) =>
@@ -224,34 +291,28 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     }
 
     for (const choice of visibleTopics.slice(page * 10, (page + 1) * 10)) {
+      const post = choice.post!;
       let title = userTopicsWithWhitelist.includes(choice.topic_id) ? '* ' : '';
-      title += choice.post.title.substring(0, 35);
-      title += choice.post.title.length >= 35 ? '...' : '';
+      title += post.title.substring(0, 35);
+      title += post.title.length >= 35 ? '...' : '';
       range
-        .submenu({ text: title, payload: String(choice.post.topic_id) }, 'tti', async (menuCtx) => {
+        .submenu({ text: title, payload: String(post.topic_id) }, 'tti', async (menuCtx) => {
           menuCtx.session.selectedTrackedTopicId = Number(menuCtx.match);
-          await editHtml(menuCtx, await trackedTopicInfoHtml(menuCtx));
+          const html = await trackedTopicInfoHtml(menuCtx);
+          if (!html) {
+            menuCtx.session.selectedTrackedTopicId = null;
+            menuCtx.menu.nav('ttm');
+            await editHtml(menuCtx, TRACKED_TOPICS_MENU_HTML);
+            return;
+          }
+          await editHtml(menuCtx, html);
         })
         .row();
     }
 
-    if (hasPagination) {
-      if (page > 0)
-        range.text('◀️ Prev', (menuCtx) => {
-          menuCtx.session.page = page - 1;
-          menuCtx.menu.update();
-        });
-      range.text(`${page + 1}/${totalPages}`, (menuCtx) =>
-        menuCtx.answerCallbackQuery(`Page ${page + 1} of ${totalPages}`),
-      );
-      if (page < totalPages - 1)
-        range.text('Next ▶️', (menuCtx) => {
-          menuCtx.session.page = page + 1;
-          menuCtx.menu.update();
-        });
-    }
-
-    if (hasPagination) range.row();
+    addPaginationRow(range, page, totalPages, (menuCtx, nextPage) => {
+      menuCtx.session.page = nextPage;
+    });
   })
   .dynamic(async (ctx, range) => {
     const trackedTopics = await getTrackedTopicsByTelegramIdCached(String(ctx.chat.id));
@@ -268,7 +329,7 @@ const trackedTopicsMenu = new Menu<IMenuContext>('ttm')
     }
 
     range.text('🔎 Search', async (menuCtx) => {
-      await searchTrackedTopicsQuestion.replyWithHTML(menuCtx, 'Search by topic title or ID:');
+      await menuCtx.conversation.enter('addTracking', 'topicSearch');
     });
   })
   .text('✨ Add new', async (ctx) => {
@@ -283,46 +344,4 @@ trackedTopicInfoMenu.register([trackedTopicAuthorsMenu, confirmRemoveTrackedTopi
 trackedTopicAuthorsMenu.register(trackedTopicUsersInfoMenu);
 trackedTopicUsersInfoMenu.register(confirmRemoveTrackedTopicUser);
 
-const addTrackedTopicUserQuestion = new StatelessQuestion('addUser', async (ctx: IMenuContext) => {
-  const text = ctx.msg.text?.toLowerCase().trim();
-
-  if (!text) {
-    await retryQuestion(
-      ctx,
-      addTrackedTopicUserQuestion,
-      'Send a BitcoinTalk username to continue.',
-    );
-    return;
-  }
-
-  try {
-    await createTrackedTopicUser({
-      username: text,
-      telegram_id: String(ctx.msg!.chat.id),
-      topic_id: ctx.session.addTrackedTopicUserTopicId,
-    });
-    ctx.session.selectedTrackedTopicId = ctx.session.addTrackedTopicUserTopicId;
-    await replyHtmlMenu(ctx, await trackedTopicAuthorsHtml(ctx), trackedTopicAuthorsMenu);
-  } catch (error) {
-    if (error.message === 'User already exists in the specified tracked topic') {
-      await replyTemporarily(ctx, 'You already added this user.');
-      return;
-    }
-
-    logger.error({ telegram_id: ctx.chat.id, error }, 'Error while adding Tracked Topic User.');
-    await ctx.reply('Something went wrong...', { reply_markup: { remove_keyboard: true } });
-  }
-});
-
-const searchTrackedTopicsQuestion = new StatelessQuestion(
-  'searchTrackedTopics',
-  async (ctx: IMenuContext) => {
-    const search = ctx.msg!.text!.trim();
-    ctx.session.trackedTopicsSearch = search || null;
-    ctx.session.page = 0;
-    await replyHtmlMenu(ctx, TRACKED_TOPICS_MENU_HTML, trackedTopicsMenu);
-  },
-);
-
-export { addTrackedTopicUserQuestion, searchTrackedTopicsQuestion };
 export default trackedTopicsMenu;

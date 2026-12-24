@@ -1,3 +1,4 @@
+import { trackingResult, type TrackingResult } from './tracking-result';
 import type { Board, DeleteResult, IgnoredBoard, User } from '##/platform/db/types';
 
 import { and, asc, eq } from 'drizzle-orm';
@@ -47,6 +48,14 @@ export async function findOneIgnoredBoard(
 export async function addIgnoredBoards(data: IgnoredBoardInput[]): Promise<IgnoredBoard[]> {
   if (!data.length) return [];
   return db.insert(ignoredBoards).values(data).returning();
+}
+
+export async function batchAddIgnoredBoards(
+  data: IgnoredBoardInput[],
+): Promise<TrackingResult<IgnoredBoard[]>> {
+  if (!data.length) return { status: 'already_tracked' };
+  const rows = await db.insert(ignoredBoards).values(data).onConflictDoNothing().returning();
+  return trackingResult(rows.length ? rows : undefined);
 }
 
 export async function removeIgnoredBoard(

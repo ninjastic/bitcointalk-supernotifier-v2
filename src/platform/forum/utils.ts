@@ -218,8 +218,12 @@ export function isUserMentionedInPreparedContent(
   }
 
   if (user.alternative_usernames?.length) {
-    const altUsernameRegex = createMentionRegex(user.alternative_usernames[0]);
-    regexList.push({ expression: altUsernameRegex, mentionType: 'alternative_username' });
+    for (const altUsername of user.alternative_usernames) {
+      const trimmed = altUsername.trim();
+      if (!trimmed) continue;
+      const altUsernameRegex = createMentionRegex(trimmed);
+      regexList.push({ expression: altUsernameRegex, mentionType: 'alternative_username' });
+    }
   }
 
   for (const regex of regexList) {

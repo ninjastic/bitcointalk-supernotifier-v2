@@ -11,7 +11,7 @@ import {
   findAdvancedMatchesByTelegramId,
   removeAdvancedMatch,
 } from '##/domain/tracking/advanced-matches';
-import { editHtml, editRich, editRichMenu } from './menu-utils';
+import { addPaginationRow, clampPage, editHtml, editRich, editRichMenu } from './menu-utils';
 
 function label(advancedMatch: AdvancedMatchWithRelations): string {
   return advancedMatch.name;
@@ -113,7 +113,8 @@ export function formatDraft(draft: IMenuContext['session']['advancedMatchDraft']
   ].join('\n');
 }
 
-async function getAdvancedMatchById(id: string) {
+async function getAdvancedMatchById(id: string | null | undefined) {
+  if (!id) return undefined;
   return findAdvancedMatchById(id);
 }
 
@@ -133,8 +134,9 @@ export const advancedMatchListMenu = new Menu<IMenuContext>('aml')
   .dynamic(async (ctx, range) => {
     const matches = await findAdvancedMatchesByTelegramId(String(ctx.chat.id));
 
-    const page = ctx.session.advancedMatchListPage ?? 0;
     const totalPages = Math.max(1, Math.ceil(matches.length / LIST_PAGE_SIZE));
+    const page = clampPage(ctx.session.advancedMatchListPage, totalPages);
+    ctx.session.advancedMatchListPage = page;
     const pageMatches = matches.slice(page * LIST_PAGE_SIZE, (page + 1) * LIST_PAGE_SIZE);
 
     pageMatches.forEach((match) => {
@@ -143,30 +145,21 @@ export const advancedMatchListMenu = new Menu<IMenuContext>('aml')
           menuCtx.session.advancedMatchListPage = 0;
           menuCtx.session.advancedMatchCurrentMatchId = menuCtx.match;
           const advancedMatch = await getAdvancedMatchById(menuCtx.match);
+          if (!advancedMatch) {
+            menuCtx.session.advancedMatchCurrentMatchId = null;
+            menuCtx.menu.nav('aml');
+            await editRich(menuCtx, LIST_HTML);
+            return;
+          }
           const html = formatAdvancedMatch(advancedMatch);
           await editRich(menuCtx, html);
         })
         .row();
     });
 
-    if (totalPages > 1) {
-      range.row();
-      if (page > 0) {
-        range.text('◀️ Prev', async (menuCtx) => {
-          menuCtx.session.advancedMatchListPage = page - 1;
-          await menuCtx.menu.update();
-        });
-      }
-      range.text(`${page + 1}/${totalPages}`, async (menuCtx) => {
-        await menuCtx.answerCallbackQuery(`Page ${page + 1} of ${totalPages}`);
-      });
-      if (page < totalPages - 1) {
-        range.text('Next ▶️', async (menuCtx) => {
-          menuCtx.session.advancedMatchListPage = page + 1;
-          await menuCtx.menu.update();
-        });
-      }
-    }
+    addPaginationRow(range, page, totalPages, (menuCtx, nextPage) => {
+      menuCtx.session.advancedMatchListPage = nextPage;
+    });
   })
   .row()
   .text('✨ Add new', async (ctx) => {
@@ -192,6 +185,12 @@ export const advancedMatchInfoMenu = new Menu<IMenuContext>('ami')
     }
 
     const advancedMatch = await getAdvancedMatchById(matchId);
+    if (!advancedMatch) {
+      ctx.session.advancedMatchCurrentMatchId = null;
+      ctx.menu.nav('aml');
+      await editRich(ctx, LIST_HTML);
+      return;
+    }
 
     ctx.session.advancedMatchDraft = {
       id: advancedMatch.id,
@@ -222,6 +221,12 @@ export const advancedMatchInfoMenu = new Menu<IMenuContext>('ami')
     }
 
     const advancedMatch = await getAdvancedMatchById(matchId);
+    if (!advancedMatch) {
+      ctx.session.advancedMatchCurrentMatchId = null;
+      ctx.menu.nav('aml');
+      await editRich(ctx, LIST_HTML);
+      return;
+    }
     const text = `Are you sure you want to remove the advanced match: <b>${escape(label(advancedMatch))}</b>?`;
     await editHtml(ctx, text);
   })
@@ -272,6 +277,12 @@ export const confirmRemoveAdvancedMatchMenu = new Menu<IMenuContext>('amr')
     }
 
     const advancedMatch = await getAdvancedMatchById(matchId);
+    if (!advancedMatch) {
+      ctx.session.advancedMatchCurrentMatchId = null;
+      ctx.menu.nav('aml');
+      await editRich(ctx, LIST_HTML);
+      return;
+    }
     const html = formatAdvancedMatch(advancedMatch);
     await editRich(ctx, html);
   });

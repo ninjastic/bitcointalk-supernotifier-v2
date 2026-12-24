@@ -10,13 +10,14 @@ export async function replyTemporarily(
   ctx: IMenuContext,
   text: string,
   keyboard?: InlineKeyboardMarkup,
+  seconds = FEEDBACK_SECONDS,
 ) {
   const { chat, message_id } = await ctx.reply(text, {
     disable_notification: true,
     reply_markup: keyboard,
     message_thread_id: ctx.msg?.message_thread_id,
   });
-  await scheduleDeletion(chat.id, message_id);
+  await scheduleDeletion(chat.id, message_id, seconds);
 }
 
 export async function scheduleDeletion(

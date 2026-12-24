@@ -66,7 +66,7 @@ async function askForAccount(
     );
     const cb = await conversation.waitForCallbackQuery(/^setup-confirm:(yes|no)$/);
     await cb.answerCallbackQuery();
-    await ctx.api.deleteMessage(ctx.chat.id, prompt.message_id);
+    await ctx.api.deleteMessage(ctx.chat.id, prompt.message_id).catch(() => {});
     if (cb.callbackQuery.data === 'setup-confirm:yes') return { username, userId };
   }
 }
@@ -135,7 +135,6 @@ async function setupConversation(
   const mentionsEnabled = await askForConfirmation(conversation, ctx, 'mentions');
   await conversation.external((externalCtx) => {
     externalCtx.session.mentions = mentionsEnabled;
-    externalCtx.session.ignoreNestedQuotes = false;
   });
 
   const onlyDirectMentions = mentionsEnabled && (await askForMentionType(conversation, ctx));
@@ -149,39 +148,43 @@ async function setupConversation(
     externalCtx.session.isGroup = false;
   });
 
-  const userExists = await findUserByTelegramId(String(ctx.chat.id));
+  await conversation.external(async (externalCtx) => {
+    const telegramId = String(externalCtx.chat.id);
+    const userExists = await findUserByTelegramId(telegramId);
 
-  if (userExists) {
-    await updateUserByTelegramId(String(ctx.chat.id), {
-      user_id: userId,
-      username,
-      alternative_usernames: [],
-      enable_mentions: mentionsEnabled,
-      enable_only_direct_mentions: onlyDirectMentions,
-      enable_ignore_nested_quotes: false,
-      enable_new_notifications: userExists.enable_new_notifications,
-      enable_merits: meritsEnabled,
-      language: 'en',
-      telegram_id: String(ctx.chat.id),
-      blocked: false,
-      is_group: false,
-    });
-  } else {
-    await createUser({
-      user_id: userId,
-      username,
-      alternative_usernames: [],
-      enable_mentions: mentionsEnabled,
-      enable_only_direct_mentions: onlyDirectMentions,
-      enable_ignore_nested_quotes: false,
-      enable_new_notifications: false,
-      enable_merits: meritsEnabled,
-      language: 'en',
-      telegram_id: String(ctx.chat.id),
-      blocked: false,
-      is_group: false,
-    });
-  }
+    if (userExists) {
+      const updated = await updateUserByTelegramId(telegramId, {
+        user_id: userId,
+        username,
+        enable_mentions: mentionsEnabled,
+        enable_only_direct_mentions: onlyDirectMentions,
+        enable_merits: meritsEnabled,
+        blocked: false,
+        is_group: false,
+      });
+      externalCtx.session.ignoreNestedQuotes = updated.enable_ignore_nested_quotes;
+      externalCtx.session.newNotifications = updated.enable_new_notifications;
+      externalCtx.session.modlogs = updated.enable_modlogs;
+      externalCtx.session.track_topics = updated.enable_auto_track_topics;
+      externalCtx.session.alternative_usernames = updated.alternative_usernames;
+    } else {
+      await createUser({
+        user_id: userId,
+        username,
+        alternative_usernames: [],
+        enable_mentions: mentionsEnabled,
+        enable_only_direct_mentions: onlyDirectMentions,
+        enable_ignore_nested_quotes: false,
+        enable_new_notifications: false,
+        enable_merits: meritsEnabled,
+        language: 'en',
+        telegram_id: telegramId,
+        blocked: false,
+        is_group: false,
+      });
+      externalCtx.session.ignoreNestedQuotes = false;
+    }
+  });
 
   await replyHtmlMenuFromConversation(conversation, ctx, mainMenuHtml, mainMenu);
 }

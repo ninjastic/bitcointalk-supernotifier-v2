@@ -3,10 +3,13 @@ import {
   createAdvancedMatch,
   type CreateAdvancedMatchInput,
 } from '##/domain/tracking/advanced-matches';
+import { batchAddIgnoredBoards } from '##/domain/tracking/ignored-boards';
+import { addIgnoredTopic } from '##/domain/tracking/ignored-topics';
 import { saveTrackedBoard } from '##/domain/tracking/tracked-boards';
 import { createTrackedPhrase } from '##/domain/tracking/tracked-phrases';
-import { addTrackedTopic } from '##/domain/tracking/tracked-topics';
+import { addTrackedTopic, createTrackedTopicUser } from '##/domain/tracking/tracked-topics';
 import { saveTrackedUser } from '##/domain/tracking/tracked-users';
+import { addIgnoredUser } from '##/domain/users/ignored-users';
 import { cache, getRedisClient } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 import { FEEDBACK_SECONDS, replyTemporarily } from '../feedback';
@@ -17,7 +20,23 @@ type Subscription =
   | { kind: 'board'; board_id: number }
   | { kind: 'user'; username: string; only_topics: boolean }
   | { kind: 'phrase'; phrase: string }
-  | { kind: 'rule'; rule: Omit<CreateAdvancedMatchInput, 'telegram_id'> };
+  | { kind: 'rule'; rule: Omit<CreateAdvancedMatchInput, 'telegram_id'> }
+  | { kind: 'ignored_board'; board_id: number }
+  | { kind: 'ignored_topic'; topic_id: number }
+  | { kind: 'ignored_user'; username: string }
+  | { kind: 'topic_author'; topic_id: number; username: string };
+
+const kindLabels: Record<Subscription['kind'], string> = {
+  topic: 'topic',
+  board: 'board',
+  user: 'user',
+  phrase: 'phrase',
+  rule: 'rule',
+  ignored_board: 'ignored board',
+  ignored_topic: 'ignored topic',
+  ignored_user: 'ignored user',
+  topic_author: 'whitelisted author',
+};
 
 function undoKey(ctx: IMenuContext, token: string) {
   return `telegramUndo:${ctx.chat.id}:${ctx.from.id}:${token}`;
@@ -28,7 +47,7 @@ export async function offerUndo(ctx: IMenuContext, subscription: Subscription, l
   await cache.save(undoKey(ctx, token), subscription, 'EX', FEEDBACK_SECONDS);
   await replyTemporarily(
     ctx,
-    `Removed ${subscription.kind} “${label.slice(0, 100)}”.`,
+    `Removed ${kindLabels[subscription.kind]} “${label.slice(0, 100)}”.`,
     new InlineKeyboard().text(`Undo (${FEEDBACK_SECONDS}s)`, `undo:${token}`),
   );
 }
@@ -49,6 +68,42 @@ async function restore(telegram_id: string, subscription: Subscription) {
       return createTrackedPhrase({ telegram_id, phrase: subscription.phrase });
     case 'rule':
       return createAdvancedMatch({ ...subscription.rule, telegram_id });
+    case 'ignored_board':
+      return batchAddIgnoredBoards([{ telegram_id, board_id: subscription.board_id }]);
+    case 'ignored_topic':
+      try {
+        return await addIgnoredTopic(subscription.topic_id, telegram_id);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Topic already being ignored.') {
+          return { status: 'already_tracked' as const };
+        }
+        throw error;
+      }
+    case 'ignored_user':
+      try {
+        return await addIgnoredUser(subscription.username, telegram_id);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'User already being ignored.') {
+          return { status: 'already_tracked' as const };
+        }
+        throw error;
+      }
+    case 'topic_author':
+      try {
+        return await createTrackedTopicUser({
+          telegram_id,
+          topic_id: subscription.topic_id,
+          username: subscription.username,
+        });
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === 'User already exists in the specified tracked topic'
+        ) {
+          return { status: 'already_tracked' as const };
+        }
+        throw error;
+      }
   }
 }
 

@@ -13,6 +13,14 @@ import notificationsMenu, {
   NOTIFICATION_STYLE_MENU_HTML,
   notificationStyleMenu,
 } from './notificationsMenu';
+import {
+  altUsernamesMenu,
+  altUsernamesMenuHtml,
+  minPostsMenu,
+  minPostsMenuHtml,
+  previewLengthMenu,
+  previewLengthMenuHtml,
+} from './preferencesMenu';
 import trackedBoardsMenu, { TRACKED_BOARDS_MENU_HTML } from './trackedBoardsMenu';
 import trackedPhrasesMenu, { TRACKED_PHRASES_MENU_HTML } from './trackedPhrasesMenu';
 import trackedTopicsMenu, { TRACKED_TOPICS_MENU_HTML } from './trackedTopicsMenu';
@@ -77,6 +85,22 @@ const settingsMenu = new Menu<IMenuContext>('sm')
     await editHtml(ctx, NOTIFICATION_STYLE_MENU_HTML);
   })
   .row()
+  .submenu('📏 Preview length', 'plm', async (ctx) => {
+    await editHtml(ctx, await previewLengthMenuHtml(ctx));
+  })
+  .row()
+  .submenu('🛡️ Min author posts', 'mpm', async (ctx) => {
+    await editHtml(ctx, await minPostsMenuHtml(ctx));
+  })
+  .row()
+  .dynamic((ctx, range) => {
+    if (ctx.chat.type !== 'private') return;
+    range
+      .submenu('🏷️ Alternative usernames', 'aum', async (menuCtx) => {
+        await editHtml(menuCtx, await altUsernamesMenuHtml(menuCtx));
+      })
+      .row();
+  })
   .back('↩ Go Back', async (ctx) => {
     await editHtml(ctx, mainMenuHtml(ctx));
   });
@@ -107,6 +131,12 @@ notifyMeMenu.register([
   trackedUsersMenu,
 ]);
 dontNotifyMeMenu.register([ignoredTopicsMenu, ignoredBoardsMenu, ignoredUsersMenu]);
-settingsMenu.register([notificationsMenu, notificationStyleMenu]);
+settingsMenu.register([
+  notificationsMenu,
+  notificationStyleMenu,
+  previewLengthMenu,
+  minPostsMenu,
+  altUsernamesMenu,
+]);
 
 export { mainMenu };

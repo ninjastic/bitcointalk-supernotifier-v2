@@ -1,21 +1,35 @@
-import type { Conversation } from '@grammyjs/conversations';
-import { InlineKeyboard } from 'grammy';
 import { getBoardWithChildren } from '##/domain/posts/boards';
+import { batchAddIgnoredBoards } from '##/domain/tracking/ignored-boards';
+import { addIgnoredTopic } from '##/domain/tracking/ignored-topics';
 import { batchSaveTrackedBoards } from '##/domain/tracking/tracked-boards';
 import { createTrackedPhrase } from '##/domain/tracking/tracked-phrases';
-import { addTrackedTopic } from '##/domain/tracking/tracked-topics';
+import { addTrackedTopic, createTrackedTopicUser } from '##/domain/tracking/tracked-topics';
 import { saveTrackedUser } from '##/domain/tracking/tracked-users';
+import { addIgnoredUser } from '##/domain/users/ignored-users';
 import logger from '##/platform/logger';
-import { replyTemporarily, scheduleDeletion, temporaryHint } from '../feedback';
+import { replyTemporarily, temporaryHint } from '../feedback';
+import ignoredBoardsMenu, { IGNORED_BOARDS_MENU_HTML } from '../menus/ignoredBoardsMenu';
+import ignoredTopicsMenu, { IGNORED_TOPICS_MENU_HTML } from '../menus/ignoredTopicsMenu';
+import ignoredUsersMenu, { IGNORED_USERS_MENU_HTML } from '../menus/ignoredUsersMenu';
 import { replyHtmlMenuFromConversation } from '../menus/menu-utils';
 import trackedBoardsMenu, { TRACKED_BOARDS_MENU_HTML } from '../menus/trackedBoardsMenu';
 import trackedPhrasesMenu, { TRACKED_PHRASES_MENU_HTML } from '../menus/trackedPhrasesMenu';
-import trackedTopicsMenu, { TRACKED_TOPICS_MENU_HTML } from '../menus/trackedTopicsMenu';
+import trackedTopicsMenu, {
+  TRACKED_TOPICS_MENU_HTML,
+  trackedTopicAuthorsHtml,
+  trackedTopicAuthorsMenu,
+} from '../menus/trackedTopicsMenu';
 import trackedUsersMenu, { TRACKED_USERS_MENU_HTML } from '../menus/trackedUsersMenu';
 import type IMenuContext from '../types/IMenuContext';
+import {
+  askPrompt,
+  DEFAULT_TRACKING_PATTERN,
+  forumId,
+  isValidForumUsername,
+  type Choice,
+  type PromptConversation,
+} from './prompt';
 
-type TrackingConversation = Conversation<IMenuContext, IMenuContext>;
-const TIMEOUT_SECONDS = 5 * 60;
 const prompts = {
   phrase: [
     '🔤 Track a phrase\n\nSend the phrase you want to track.',
@@ -37,146 +51,73 @@ const prompts = {
     TRACKED_USERS_MENU_HTML,
     trackedUsersMenu,
   ],
+  ignoredBoard: [
+    '🚫 Ignore a board\n\nSend a BitcoinTalk board URL or ID.',
+    IGNORED_BOARDS_MENU_HTML,
+    ignoredBoardsMenu,
+  ],
+  ignoredTopic: [
+    '🔇 Ignore a topic\n\nSend a BitcoinTalk topic URL or ID.',
+    IGNORED_TOPICS_MENU_HTML,
+    ignoredTopicsMenu,
+  ],
+  ignoredUser: [
+    '🚫 Ignore a user\n\nSend a BitcoinTalk username.',
+    IGNORED_USERS_MENU_HTML,
+    ignoredUsersMenu,
+  ],
+  topicAuthor: [
+    '👤 Whitelist an author\n\nSend a BitcoinTalk username.',
+    TRACKED_TOPICS_MENU_HTML,
+    trackedTopicAuthorsMenu,
+  ],
+  topicSearch: [
+    '🔎 Search tracked topics\n\nSend a topic title or ID.',
+    TRACKED_TOPICS_MENU_HTML,
+    trackedTopicsMenu,
+  ],
 } as const;
 type Kind = keyof typeof prompts;
 
-function forumId(text: string, kind: 'board' | 'topic') {
-  const match = text.match(
-    /^(?:https?:\/\/)?(?:www\.)?bitcointalk\.org\/index\.php\?(topic|board)=(\d+)(?:\.[\w-]+)?(?:[;#&][^\s]*)?$/i,
-  );
-  if (match && match[1].toLowerCase() !== kind) return null;
-  const digits = match?.[2] ?? text;
-  if (!/^\d+$/.test(digits)) return null;
-  const id = Number(digits);
-  return id > 0 && id <= 2147483647 ? id : null;
-}
-
-// Also recognize buttons on board and user prompts sent before this rollout.
-export const trackingButtonPattern = /^(?:track-add:|(?:tbc|tbx|tuc|tux)\/)/;
+// Also recognize buttons on board, user, and ignored-board prompts sent before this rollout.
+export const trackingButtonPattern = DEFAULT_TRACKING_PATTERN;
 
 export async function expiredTrackingButton(ctx: IMenuContext) {
   await ctx.answerCallbackQuery('This prompt expired. Use /menu to start again.');
-}
-
-type Choice = [label: string, value: string];
-
-async function ask(
-  conversation: TrackingConversation,
-  start: IMenuContext,
-  text: string,
-  choices: Choice[] = [],
-): Promise<string | null> {
-  const group = start.chat.type !== 'private';
-  const thread = start.msg?.message_thread_id;
-  const promptId = await conversation.external(async (ctx) => {
-    const keyboard = new InlineKeyboard();
-    for (const [label, value] of choices) keyboard.text(label, 'track-add:' + value).row();
-    keyboard.text('Cancel', 'track-add:cancel');
-    const prompt = await ctx.reply(
-      group && !choices.length ? text + '\n\nReply directly to this message.' : text,
-      { reply_markup: keyboard, message_thread_id: thread },
-    );
-    // Remove abandoned prompts even when no further update arrives.
-    await scheduleDeletion(start.chat.id, prompt.message_id, TIMEOUT_SECONDS).catch((error) =>
-      logger.warn(
-        { error, promptId: prompt.message_id },
-        'Could not schedule tracking prompt cleanup',
-      ),
-    );
-    return prompt.message_id;
-  });
-
-  const input = await conversation.wait({ maxMilliseconds: TIMEOUT_SECONDS * 1000 });
-  const data = input.callbackQuery?.data;
-  const message = input.message;
-  const reply = message?.reply_to_message;
-  const replyId = reply?.message_id;
-  const directReply = replyId === promptId;
-  const value = message?.text?.trim() ?? '';
-  const command = value.match(/^\/(\w+)(?:@(\w+))?(?:\s|$)/);
-  const incomingThread = input.msg?.message_thread_id;
-  const sameThread =
-    incomingThread === thread ||
-    (!thread && !input.msg?.is_topic_message && directReply) ||
-    (!group && incomingThread === undefined && directReply);
-  if (input.from?.id !== start.from.id || (group && !sameThread)) {
-    if (input.callbackQuery) {
-      await input.answerCallbackQuery('Another tracking request is active in this chat.');
-    }
-    return conversation.skip();
-  }
-
-  const clean = () =>
-    start.api.deleteMessage(start.chat.id, promptId).catch(() => {
-      // The delayed cleanup job will retry if immediate deletion fails.
-    });
-  if (data && trackingButtonPattern.test(data)) {
-    const action = data.slice('track-add:'.length);
-    if (
-      !data.startsWith('track-add:') ||
-      !sameThread ||
-      input.callbackQuery.message?.message_id !== promptId ||
-      (action !== 'cancel' && !choices.some(([, option]) => option === action))
-    ) {
-      await expiredTrackingButton(input);
-      return conversation.skip();
-    }
-    await input.answerCallbackQuery().catch(() => {});
-    await clean();
-    return action === 'cancel' ? null : action;
-  }
-  if (command?.[2] && command[2].toLowerCase() !== start.me.username.toLowerCase()) {
-    return conversation.skip();
-  }
-  if (
-    data ||
-    command ||
-    message?.entities?.some((e) => e.type === 'bot_command' && e.offset === 0)
-  ) {
-    await clean();
-    if (command?.[1] === 'cancel') return null;
-    // Let ordinary commands (including /menu) and navigation run normally.
-    return conversation.halt({ next: true });
-  }
-  if (!message || (group && !directReply)) return conversation.skip();
-  if (!sameThread) {
-    await temporaryHint(
-      conversation,
-      'Your tracking prompt is in another topic. Return there or send /menu to start again here.',
-    );
-    return conversation.skip();
-  }
-  // A topic creation service message can have a chat-local message ID.
-  // Same-thread input referring to it is an ordinary message.
-  const topicRoot = thread !== undefined && (replyId === thread || !!reply?.forum_topic_created);
-  if (reply && !directReply && !topicRoot) {
-    await temporaryHint(
-      conversation,
-      'Send a new message or reply directly to the current tracking prompt.',
-    );
-    return conversation.skip();
-  }
-  if (choices.length) {
-    await temporaryHint(conversation, 'Choose an option above or tap Cancel.');
-    return conversation.skip();
-  }
-  await clean();
-  return value;
 }
 
 function success(label: string) {
   return `✅ Now tracking “${label.length > 120 ? label.slice(0, 119) + '…' : label}”.`;
 }
 
-function reactionSuccess(label: string) {
-  return { reaction: '👍' as const, fallback: success(label) };
+function ignoredSuccess(label: string) {
+  return `✅ Now ignoring “${label.length > 120 ? label.slice(0, 119) + '…' : label}”.`;
 }
 
-async function collectAndSave(conversation: TrackingConversation, start: IMenuContext, kind: Kind) {
+function reactionSuccess(label: string, fallback = success(label)) {
+  return { reaction: '👍' as const, fallback };
+}
+
+async function collectAndSave(
+  conversation: PromptConversation,
+  start: IMenuContext,
+  kind: Kind,
+  topicId?: number,
+) {
   const telegram_id = String(start.chat.id);
   const duplicate = `You are already tracking this ${kind}.`;
+  const targetTopicId =
+    kind === 'topicAuthor'
+      ? (topicId ??
+        (await conversation.external((ctx) => ctx.session.selectedTrackedTopicId ?? undefined)))
+      : undefined;
+
+  if (kind === 'topicAuthor' && targetTopicId == null) {
+    return 'No tracked topic selected. Reopen /menu and try again.';
+  }
+
   while (true) {
-    const text = await ask(conversation, start, prompts[kind][0]);
+    const text = await askPrompt(conversation, start, prompts[kind][0]);
     if (text === null) return;
     switch (kind) {
       case 'phrase': {
@@ -217,7 +158,7 @@ async function collectAndSave(conversation: TrackingConversation, start: IMenuCo
         }
         const choices: Choice[] = [['Track this board', 'one']];
         if (boards.length > 1) choices.push([`Include child boards (${boards.length - 1})`, 'all']);
-        const choice = await ask(conversation, start, boards[0].name, choices);
+        const choice = await askPrompt(conversation, start, boards[0].name, choices);
         if (!choice) return;
         const selected = choice === 'all' ? boards : boards.slice(0, 1);
         const result = await conversation.external(() =>
@@ -230,14 +171,14 @@ async function collectAndSave(conversation: TrackingConversation, start: IMenuCo
         return `✅ Added ${count} new board${count === 1 ? '' : 's'}. ${selected.length - count} already tracked.`;
       }
       case 'user': {
-        if (!text || text.length > 25 || /[\r\n]|https?:\/\/|bitcointalk\.org\//i.test(text)) {
+        if (!isValidForumUsername(text)) {
           await temporaryHint(
             conversation,
             'Send a forum username of up to 25 characters. Leave out the profile URL.',
           );
           continue;
         }
-        const choice = await ask(conversation, start, `Track ${text}?`, [
+        const choice = await askPrompt(conversation, start, `Track ${text}?`, [
           ['All posts', 'posts'],
           ['New topics only', 'topics'],
         ]);
@@ -251,18 +192,126 @@ async function collectAndSave(conversation: TrackingConversation, start: IMenuCo
         );
         return result.status === 'created' ? success(text) : duplicate;
       }
+      case 'ignoredBoard': {
+        const id = forumId(text, 'board');
+        const boards = id ? await conversation.external(() => getBoardWithChildren(id)) : [];
+        if (!boards.length) {
+          await temporaryHint(
+            conversation,
+            'Board not found. Send a numeric board ID or a BitcoinTalk board URL.',
+          );
+          continue;
+        }
+        const choices: Choice[] = [['Ignore this board', 'one']];
+        if (boards.length > 1) choices.push([`Include child boards (${boards.length - 1})`, 'all']);
+        const choice = await askPrompt(conversation, start, boards[0].name, choices);
+        if (!choice) return;
+        const selected = choice === 'all' ? boards : boards.slice(0, 1);
+        const result = await conversation.external(() =>
+          batchAddIgnoredBoards(selected.map(({ board_id }) => ({ telegram_id, board_id }))),
+        );
+        if (result.status === 'already_tracked')
+          return selected.length === 1
+            ? 'You are already ignoring this board.'
+            : 'You already ignore all these boards.';
+        if (selected.length === 1) return ignoredSuccess(boards[0].name);
+        const count = result.item.length;
+        return `✅ Ignoring ${count} new board${count === 1 ? '' : 's'}. ${selected.length - count} already ignored.`;
+      }
+      case 'ignoredTopic': {
+        const id = forumId(text, 'topic');
+        if (!id) {
+          await temporaryHint(conversation, 'Send a numeric topic ID or a BitcoinTalk topic URL.');
+          continue;
+        }
+        await start
+          .replyWithChatAction('typing', { message_thread_id: start.msg?.message_thread_id })
+          .catch(() => {});
+        return conversation.external(async () => {
+          try {
+            const result = await addIgnoredTopic(id, telegram_id);
+            const title = result.post?.title || `Topic #${id}`;
+            return reactionSuccess(title, ignoredSuccess(title));
+          } catch (error) {
+            if (error instanceof Error && error.message === 'Topic already being ignored.') {
+              return 'You are already ignoring this topic.';
+            }
+            throw error;
+          }
+        });
+      }
+      case 'ignoredUser': {
+        if (!isValidForumUsername(text)) {
+          await temporaryHint(
+            conversation,
+            'Send a forum username of up to 25 characters. Leave out the profile URL.',
+          );
+          continue;
+        }
+        return conversation.external(async () => {
+          try {
+            await addIgnoredUser(text.toLowerCase(), telegram_id);
+            return reactionSuccess(text, ignoredSuccess(text));
+          } catch (error) {
+            if (error instanceof Error && error.message === 'User already being ignored.') {
+              return 'You are already ignoring this user.';
+            }
+            throw error;
+          }
+        });
+      }
+      case 'topicAuthor': {
+        if (!isValidForumUsername(text)) {
+          await temporaryHint(
+            conversation,
+            'Send a forum username of up to 25 characters. Leave out the profile URL.',
+          );
+          continue;
+        }
+        return conversation.external(async (ctx) => {
+          try {
+            await createTrackedTopicUser({
+              telegram_id,
+              topic_id: targetTopicId!,
+              username: text.toLowerCase(),
+            });
+            ctx.session.selectedTrackedTopicId = targetTopicId!;
+            return reactionSuccess(text);
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              error.message === 'User already exists in the specified tracked topic'
+            ) {
+              return 'You already added this user.';
+            }
+            throw error;
+          }
+        });
+      }
+      case 'topicSearch': {
+        if (!text) {
+          await temporaryHint(conversation, 'Send a non-empty search term.');
+          continue;
+        }
+        await conversation.external((ctx) => {
+          ctx.session.trackedTopicsSearch = text;
+          ctx.session.page = 0;
+        });
+        return;
+      }
     }
   }
 }
 
 export async function addTrackingConversation(
-  conversation: TrackingConversation,
+  conversation: PromptConversation,
   start: IMenuContext,
   kind: Kind,
+  topicId?: number,
 ) {
   let feedback: Awaited<ReturnType<typeof collectAndSave>>;
   try {
-    feedback = await collectAndSave(conversation, start, kind);
+    feedback = await collectAndSave(conversation, start, kind, topicId);
   } catch (error) {
     logger.error({ error, kind, chatId: start.chat.id }, 'Tracking request failed');
     feedback = `Could not confirm this ${kind}. Check your list and try again.`;
@@ -282,6 +331,28 @@ export async function addTrackingConversation(
   }
   const [, html, menu] = prompts[kind];
   try {
+    if (kind === 'topicAuthor') {
+      const targetTopicId =
+        topicId ??
+        (await conversation.external((ctx) => ctx.session.selectedTrackedTopicId ?? undefined));
+      if (targetTopicId == null) {
+        await replyHtmlMenuFromConversation(
+          conversation,
+          start,
+          TRACKED_TOPICS_MENU_HTML,
+          trackedTopicsMenu,
+        );
+      } else {
+        await replyHtmlMenuFromConversation(
+          conversation,
+          start,
+          async (externalCtx) =>
+            (await trackedTopicAuthorsHtml(externalCtx)) ?? TRACKED_TOPICS_MENU_HTML,
+          trackedTopicAuthorsMenu,
+        );
+      }
+      return;
+    }
     await replyHtmlMenuFromConversation(conversation, start, html, menu);
   } catch (error) {
     logger.error({ error, kind }, 'Could not refresh tracking list');

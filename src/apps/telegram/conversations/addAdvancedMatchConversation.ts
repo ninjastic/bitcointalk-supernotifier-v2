@@ -67,9 +67,11 @@ function validateRegex(value: string): void {
 function parseUrlOrId(value: string, type: 'board' | 'topic'): number {
   const pattern = type === 'board' ? BOARD_URL_PATTERN : TOPIC_URL_PATTERN;
   const match = value.match(pattern);
-  if (match) return Number(match[1]);
-  if (/^\d+$/.test(value)) return Number(value);
-  throw new Error(`Enter a ${type} ID or a bitcointalk.org ${type} URL.`);
+  const id = match ? Number(match[1]) : /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) {
+    throw new Error(`Enter a valid ${type} ID or a bitcointalk.org ${type} URL.`);
+  }
+  return id;
 }
 
 function isNotModifiedError(error: unknown): boolean {
@@ -77,6 +79,9 @@ function isNotModifiedError(error: unknown): boolean {
 }
 
 function promptText(field: AdvancedMatchDraftField): string {
+  if (field === 'name') {
+    return `Send the ${FIELD_LABELS[field]}.`;
+  }
   return `Send the ${FIELD_LABELS[field]}.\n\nSend /empty to clear this field.`;
 }
 
@@ -132,9 +137,8 @@ function buildMultiKeyboard(
     items.forEach((item, i) => {
       const label = multiFieldItemLabel(field, item);
       const btnText = label.length > 30 ? `${label.slice(0, 30)}…` : label;
-      kb.text(btnText, `${MULTI_PREFIX}item:${i}`);
+      kb.text(btnText, `${MULTI_PREFIX}item:${i}`).row();
     });
-    kb.row();
   }
 
   kb.text('✨ Add', `${MULTI_PREFIX}add`);
@@ -193,23 +197,30 @@ async function appendMultiFieldValue(
 ): Promise<void> {
   if (field === 'authors') {
     draft.authors ??= [];
-    draft.authors.push({ author: text.toLowerCase() });
+    const author = text.toLowerCase();
+    if (!draft.authors.some((a) => a.author.toLowerCase() === author)) {
+      draft.authors.push({ author });
+    }
     return;
   }
 
   if (field === 'boards') {
     const id = parseUrlOrId(text, 'board');
-    const name = await resolveBoardName(id);
     draft.boards ??= [];
-    draft.boards.push({ board_id: id, name });
+    if (!draft.boards.some((b) => b.board_id === id)) {
+      const name = await resolveBoardName(id);
+      draft.boards.push({ board_id: id, name });
+    }
     return;
   }
 
   if (field === 'topics') {
     const id = parseUrlOrId(text, 'topic');
-    const title = await resolveTopicTitle(id);
     draft.topics ??= [];
-    draft.topics.push({ topic_id: id, title });
+    if (!draft.topics.some((t) => t.topic_id === id)) {
+      const title = await resolveTopicTitle(id);
+      draft.topics.push({ topic_id: id, title });
+    }
     return;
   }
 }
@@ -405,6 +416,15 @@ async function askMultiField(
 
   while (true) {
     const response = await conversation.wait();
+
+    if (response.message?.text?.trim() === CMD_MENU) {
+      await response.msg?.delete().catch(() => {});
+      await ctx.msg?.delete().catch(() => {});
+      await clearDraftSession(conversation);
+      await replyHtmlMenuFromConversation(conversation, response, mainMenuHtml, mainMenu);
+      await conversation.halt();
+      return;
+    }
 
     if (response.callbackQuery?.data === `${MULTI_PREFIX}done`) {
       await response.answerCallbackQuery().catch(() => {});
