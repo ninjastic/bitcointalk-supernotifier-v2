@@ -32,41 +32,34 @@ async function toggleNotification(ctx: IMenuContext, field: NotificationField) {
 
 const notificationsMenu = new Menu<IMenuContext>('ntm', { autoAnswer: false })
   .text(
-    (ctx) => (ctx.session.mentions ? '✅ Mentions Enabled ' : '🚫 Mentions Disabled'),
+    (ctx) => (ctx.session.mentions ? '✅ Mentions' : '🚫 Mentions'),
     (ctx) => toggleNotification(ctx, 'mentions'),
   )
   .row()
   .text(
-    (ctx) => (ctx.session.merits ? '✅ Merits Enabled' : '🚫 Merits Disabled'),
+    (ctx) => (ctx.session.merits ? '✅ Merits' : '🚫 Merits'),
     (ctx) => toggleNotification(ctx, 'merits'),
   )
   .row()
   .text(
-    (ctx) => (ctx.session.modlogs ? '✅ ModLogs Enabled ' : '🚫 ModLogs Disabled'),
+    (ctx) => (ctx.session.modlogs ? '✅ ModLogs' : '🚫 ModLogs'),
     (ctx) => toggleNotification(ctx, 'modlogs'),
   )
   .row()
   .text(
-    (ctx) =>
-      ctx.session.track_topics
-        ? '✅ Auto-Track Own Topics Enabled '
-        : '🚫 Auto-Track Own Topics Disabled',
+    (ctx) => (ctx.session.track_topics ? '✅ Auto-Track Own Topics' : '🚫 Auto-Track Own Topics'),
     (ctx) => toggleNotification(ctx, 'track_topics'),
   )
   .row()
   .text(
     (ctx) =>
-      ctx.session.onlyDirectMentions
-        ? '✅ Only Direct Mentions Enabled '
-        : '🚫 Only Direct Mentions Disabled',
+      ctx.session.onlyDirectMentions ? '✅ Only Direct Mentions' : '🚫 Only Direct Mentions',
     (ctx) => toggleNotification(ctx, 'onlyDirectMentions'),
   )
   .row()
   .text(
     (ctx) =>
-      ctx.session.ignoreNestedQuotes
-        ? '✅ Ignore Nested Quotes Enabled '
-        : '🚫 Ignore Nested Quotes Disabled',
+      ctx.session.ignoreNestedQuotes ? '✅ Ignore Nested Quotes' : '🚫 Ignore Nested Quotes',
     (ctx) => toggleNotification(ctx, 'ignoreNestedQuotes'),
   )
   .row()
@@ -78,7 +71,7 @@ const notificationsMenu = new Menu<IMenuContext>('ntm', { autoAnswer: false })
     if (!user?.user_id || !user.username || user.is_group || user.blocked) return;
     range
       .text(
-        user.enable_topics ? '✅ Topic Organization Enabled' : '🚫 Topic Organization Disabled',
+        user.enable_topics ? '✅ Topic Organization' : '🚫 Topic Organization',
         async (menuCtx) => {
           await updateUserNotification(chatId, 'topics', !user.enable_topics);
           menuCtx.menu.update();
@@ -94,10 +87,7 @@ const notificationsMenu = new Menu<IMenuContext>('ntm', { autoAnswer: false })
 
 export const notificationStyleMenu = new Menu<IMenuContext>('nsm', { autoAnswer: false })
   .text(
-    (ctx) =>
-      ctx.session.newNotifications
-        ? '✅ New notifications Enabled'
-        : '🚫 New notifications Disabled',
+    (ctx) => (ctx.session.newNotifications ? '✅ New notifications' : '🚫 New notifications'),
     (ctx) => toggleNotification(ctx, 'newNotifications'),
   )
   .row()
