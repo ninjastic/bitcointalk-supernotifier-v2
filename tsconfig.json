@@ -17,5 +17,5 @@
     "skipLibCheck": true
   },
   "include": ["src/**/*.ts", "scripts/*.ts", "tests/integration/**/*.ts"],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "src/apps/admin/client"]
 }

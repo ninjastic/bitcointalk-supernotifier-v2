@@ -61,6 +61,20 @@ Messages rotate per recipient. Set either array to `[]` to hide that footer.
 Invalid JSON or an invalid list logs a warning and keeps the last valid configuration in memory.
 A missing file disables sponsor footers.
 
+## Admin panel
+
+The lightweight real-time admin panel (`src/apps/admin`) provides live pipeline health, notification history, post inspection, a read-only **Explain Debugger** (`post_id` + user), BullMQ queue/outbox inspection and safe retries, live PM2 log tailing, and user rule inspection.
+
+- Run in development: `bun run dev:admin`
+- Build & run with PM2: `bun run build admin && pm2 start pm2.config.js --only admin`
+- Environment variables:
+  - `ADMIN_HOST` (default `127.0.0.1`), `ADMIN_PORT` (default `3334`)
+  - `ADMIN_USER` (default `admin`), `ADMIN_PASSWORD` (required when binding to a non-loopback host unless `ADMIN_ALLOW_UNAUTHENTICATED=true`)
+  - `ADMIN_LOGS_DIR` (default `./logs`)
+  - `LOG_LEVEL` (optional per-process Pino override: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `silent`)
+- Access a remote server privately over SSH port forwarding:
+  `ssh -L 3334:127.0.0.1:3334 user@your-server` and open `http://127.0.0.1:3334`.
+
 ## Build and run
 
 - Build all apps with Bun 1.5 AOT (shared runtime `.aot` artifacts in `dist/`)

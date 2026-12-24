@@ -53,6 +53,10 @@ export const notifications = pgTable(
       .where(sql`${table.dedupe_key} IS NOT NULL`),
     index('notifications_telegram_id_idx').on(table.telegram_id),
     index('notifications_type_idx').on(table.type),
+    index('notifications_created_at_idx').on(table.created_at.desc()),
+    index('notifications_metadata_post_id_idx')
+      .on(sql`(${table.metadata}->>'post_id')`)
+      .where(sql`${table.metadata} ? 'post_id'`),
   ],
 );
 

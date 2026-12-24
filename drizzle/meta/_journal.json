@@ -50,6 +50,13 @@
       "when": 1798094937599,
       "tag": "0006_drop_unused_post_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798133295872,
+      "tag": "0007_notification_admin_indexes",
+      "breakpoints": true
     }
   ]
 }

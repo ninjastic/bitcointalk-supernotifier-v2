@@ -22,8 +22,18 @@ function serializeError(error: Error) {
   return { name, message, stack, code, status, method: config?.method, timeout: config?.timeout };
 }
 
+export function resolveLogLevel(
+  env: Record<string, string | undefined> = process.env,
+): pino.LevelWithSilent {
+  const raw = env.LOG_LEVEL?.trim().toLowerCase();
+  if (raw && (raw === 'silent' || Object.hasOwn(pino.levels.values, raw))) {
+    return raw as pino.LevelWithSilent;
+  }
+  return env.NODE_ENV === 'development' ? 'debug' : 'info';
+}
+
 const logger = pino({
-  level: process.env.NODE_ENV === 'development' ? 'debug' : 'info',
+  level: resolveLogLevel(),
   base: { pid: process.pid },
   timestamp: () => `,"time":"${new Date(Date.now()).toISOString()}"`,
   serializers: {

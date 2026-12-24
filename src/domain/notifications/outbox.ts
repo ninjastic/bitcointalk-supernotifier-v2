@@ -8,6 +8,7 @@ import {
   modlog,
   telegramOutbox,
 } from '##/platform/db/schema';
+import logger from '##/platform/logger';
 import { getTelegramQueue } from '##/platform/queues/telegram';
 import type { RecipeMetadata, RecipeNames } from '##/platform/queues/types';
 
@@ -88,5 +89,9 @@ export async function dispatchNotifications(): Promise<void> {
       telegramOutbox.job_id,
       rows.map((row) => row.job_id),
     ),
+  );
+  logger.info(
+    { dispatched: rows.length, jobIds: rows.slice(0, 50).map((row) => row.job_id) },
+    'Dispatched outbox notifications to TelegramQueue',
   );
 }

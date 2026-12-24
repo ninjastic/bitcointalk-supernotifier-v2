@@ -57,6 +57,28 @@ async function checkIsTopicMoved(post: Post): Promise<boolean> {
   return matchingTopics.length > 0;
 }
 
+export interface TrackedBoardTopicChecks {
+  authorTotalPosts: number;
+  authorDuplicateTitle: boolean;
+  isPotentialSpam: boolean;
+  isTopicMoved: boolean;
+}
+
+export async function fetchTrackedBoardTopicChecks(post: Post): Promise<TrackedBoardTopicChecks> {
+  const [stats, isPotentialSpam, isTopicMoved] = await Promise.all([
+    authorPostStats(post),
+    checkPotentialSpam(post),
+    checkIsTopicMoved(post),
+  ]);
+
+  return {
+    authorTotalPosts: stats.total,
+    authorDuplicateTitle: Boolean(stats.duplicate),
+    isPotentialSpam,
+    isTopicMoved,
+  };
+}
+
 async function processTopic(topic: TopicWithPost, context: CheckerContext): Promise<Result[]> {
   const data: Result[] = [];
   const { post } = topic;

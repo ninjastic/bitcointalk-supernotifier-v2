@@ -22,6 +22,12 @@ const TARGETS: Target[] = [
     assets: [BULLMQ_LUA_ASSETS],
   },
   {
+    name: 'admin',
+    entry: 'src/apps/admin/main.ts',
+    outBase: 'dist/apps/admin/main',
+    assets: [BULLMQ_LUA_ASSETS],
+  },
+  {
     name: 'scraper',
     entry: 'src/apps/scraper/main.ts',
     outBase: 'dist/apps/scraper/main',

@@ -1,0 +1,2 @@
+CREATE INDEX IF NOT EXISTS "notifications_created_at_idx" ON "notifications" USING btree ("created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "notifications_metadata_post_id_idx" ON "notifications" USING btree (("metadata"->>'post_id')) WHERE "notifications"."metadata" ? 'post_id';

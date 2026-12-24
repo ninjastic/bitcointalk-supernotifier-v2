@@ -15,6 +15,13 @@ module.exports = {
       out_file: './logs/server.log',
     },
     {
+      name: 'admin',
+      script: 'bun',
+      args: '--aot-program-file dist/apps/admin/main.aot',
+      env: { NODE_ENV: 'production' },
+      out_file: './logs/admin.log',
+    },
+    {
       name: 'checker',
       script: 'bun',
       args: '--aot-program-file dist/apps/checker/main.aot',
