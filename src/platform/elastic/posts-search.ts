@@ -51,44 +51,6 @@ export async function findPostsByTopicIdES(
   });
 }
 
-export async function findPostsByAuthorES(
-  author: string,
-  limit: number,
-): Promise<estypes.SearchResponse<PostFromES>> {
-  const actualLimit = Math.min(limit || 20, 200);
-  const censor = getCensorJSON();
-
-  return getElasticClient().search<PostFromES>({
-    index: 'posts',
-    scroll: '1m',
-    size: actualLimit,
-    query: {
-      bool: {
-        must: [
-          {
-            match: {
-              author,
-            },
-          },
-        ],
-        must_not: [
-          {
-            terms: {
-              post_id: censor.postIds ?? [],
-            },
-          },
-          {
-            terms: {
-              topic_id: censor.topicIds ?? [],
-            },
-          },
-        ],
-      },
-    },
-    sort: [{ date: { order: 'desc' } }],
-  });
-}
-
 export async function findPostsES(
   conditions: FindPostsESConditions,
   resolveChildBoardIds?: (boardId: number) => Promise<number[]>,

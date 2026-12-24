@@ -514,22 +514,9 @@ export const handlers: Handlers = {
       }
     }
   },
-  pendingSubSummary: async () => {},
-  acceptingContactRequest: async () => {},
-  memberSubSummary: async () => {},
   chatError: async (r: CEvt.ChatError) => {
     if (r.chatError.type === 'error') {
       logger.warn({ type: r.chatError, error: r.chatError }, 'Chat error');
-    }
-  },
-  newChatItems: async (r: CEvt.NewChatItems, simpleX) => {
-    for (const chatItem of r.chatItems) {
-      if (
-        chatItem.chatItem.content.type !== 'rcvMsgContent' ||
-        chatItem.chatItem.content.msgContent.type !== 'text'
-      )
-        continue;
-      await handleChatMessage(chatItem, chatItem.chatItem.content.msgContent, simpleX);
     }
   },
   contactDeletedByContact: async (r: CEvt.ContactDeletedByContact, simpleX) => {

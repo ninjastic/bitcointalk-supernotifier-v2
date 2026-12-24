@@ -257,20 +257,3 @@ export async function checkPostRescrapeSchedules(): Promise<void> {
     }
   }
 }
-
-/**
- * Post rescrapes are scheduled under `rescrapePost:*` keys, which are consumed by the
- * checker worker. Nothing writes `RescrapeForChanges:*` keys anymore, so there is
- * nothing to look up on a public request.
- */
-export async function getNextPostChangeCheck({
-  post_id,
-}: {
-  post_id: number;
-}): Promise<number | undefined> {
-  if (!Number.isFinite(Number(post_id))) {
-    return undefined;
-  }
-
-  return undefined;
-}

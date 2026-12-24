@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { z } from 'zod';
 
 import logger from '##/platform/logger';
@@ -14,6 +14,8 @@ const empty: SponsorConfig = { telegram: [], simplex: [] };
 export function createSponsorPicker(file = 'sponsors.json', now = Date.now) {
   let config: SponsorConfig = empty;
   let nextCheck = 0;
+  let lastMtimeMs: number | null = null;
+  let lastSize: number | null = null;
   let warned = false;
   const positions = {
     telegram: new Map<string | number, number>(),
@@ -25,12 +27,19 @@ export function createSponsorPicker(file = 'sponsors.json', now = Date.now) {
     if (time >= nextCheck) {
       nextCheck = time + 5000;
       try {
-        const parsed = schema.parse(JSON.parse(readFileSync(file, 'utf8')));
-        config = { telegram: parsed.telegram, simplex: parsed.simplex };
-        warned = false;
+        const { mtimeMs, size } = statSync(file);
+        if (mtimeMs !== lastMtimeMs || size !== lastSize) {
+          const parsed = schema.parse(JSON.parse(readFileSync(file, 'utf8')));
+          config = { telegram: parsed.telegram, simplex: parsed.simplex };
+          lastMtimeMs = mtimeMs;
+          lastSize = size;
+          warned = false;
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
           config = empty;
+          lastMtimeMs = null;
+          lastSize = null;
           warned = false;
         } else if (!warned) {
           logger.warn(

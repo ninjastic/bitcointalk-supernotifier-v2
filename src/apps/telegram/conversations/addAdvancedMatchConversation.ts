@@ -26,6 +26,7 @@ import {
   replyHtmlMenuFromConversation,
   replyRichMenuFromConversation,
 } from '../menus/menu-utils';
+import { isNotModifiedError } from '../utils';
 
 // --- Constants ---
 
@@ -72,10 +73,6 @@ function parseUrlOrId(value: string, type: 'board' | 'topic'): number {
     throw new Error(`Enter a valid ${type} ID or a bitcointalk.org ${type} URL.`);
   }
   return id;
-}
-
-function isNotModifiedError(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('message is not modified');
 }
 
 function promptText(field: AdvancedMatchDraftField): string {
@@ -232,7 +229,6 @@ async function getDraftFromSession(
 ): Promise<AdvancedMatchDraft> {
   return conversation.external((outsideCtx) => {
     outsideCtx.session.advancedMatchDraft ??= { only_topics: false };
-    outsideCtx.session.advancedMatchDraftField = null;
     return outsideCtx.session.advancedMatchDraft;
   });
 }
@@ -242,7 +238,6 @@ async function clearDraftSession(
 ): Promise<void> {
   await conversation.external((ctx) => {
     ctx.session.advancedMatchDraft = null;
-    ctx.session.advancedMatchDraftField = null;
     ctx.session.advancedMatchListPage = 0;
     ctx.session.advancedMatchCurrentMatchId = null;
   });
@@ -287,7 +282,6 @@ async function saveDraft(
       }
 
       externalCtx.session.advancedMatchDraft = null;
-      externalCtx.session.advancedMatchDraftField = null;
       externalCtx.session.advancedMatchListPage = 0;
       externalCtx.session.advancedMatchCurrentMatchId = null;
 
@@ -553,9 +547,6 @@ async function askField(
 
     if (response.callbackQuery?.data === CANCEL) {
       await response.answerCallbackQuery().catch(() => {});
-      await conversation.external((outsideCtx) => {
-        outsideCtx.session.advancedMatchDraftField = null;
-      });
       await editDraftMessage(conversation, ctx);
       return;
     }
@@ -571,7 +562,6 @@ async function askField(
           else if (field === 'name') draft.name = null;
           else (draft as any)[field] = null;
         }
-        outsideCtx.session.advancedMatchDraftField = null;
       });
       await editDraftMessage(conversation, ctx);
       return;
@@ -598,7 +588,6 @@ async function askField(
         const draft = outsideCtx.session.advancedMatchDraft ?? { only_topics: false };
         await applyFieldValue(draft, field, text);
         outsideCtx.session.advancedMatchDraft = draft;
-        outsideCtx.session.advancedMatchDraftField = null;
       });
       await editDraftMessage(conversation, ctx);
       return;
@@ -667,7 +656,6 @@ async function addAdvancedMatchConversation(
           const d = outsideCtx.session.advancedMatchDraft ?? { only_topics: false };
           d.name = text;
           outsideCtx.session.advancedMatchDraft = d;
-          outsideCtx.session.advancedMatchDraftField = null;
         });
         await promptMsg.delete().catch(() => {});
         break;

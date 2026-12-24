@@ -49,6 +49,7 @@ import { mainMenu } from './menus/mainMenu';
 import { handleUndo } from './callbacks/handle-undo';
 import { handleAlertConfirmation } from './callbacks/handle-alert-confirmation';
 import { handleTrackTopicRepliesMenu } from './callbacks/handle-track-topic-replies';
+import { hydrateSessionFromUser } from './utils';
 
 let telegramBotInstance: TelegramBot | null = null;
 
@@ -75,7 +76,6 @@ export function initialSession(): ISession {
     modlogs: false,
     track_topics: false,
     advancedMatchDraft: null,
-    advancedMatchDraftField: null,
   };
 }
 
@@ -154,17 +154,7 @@ class TelegramBot {
       if (!ctx.session.username || !ctx.session.userId) {
         const user = await findUserByTelegramId(String(ctx.chat.id));
         if (user) {
-          ctx.session.username = user.username;
-          ctx.session.userId = user.user_id;
-          ctx.session.mentions = user.enable_mentions;
-          ctx.session.merits = user.enable_merits;
-          ctx.session.modlogs = user.enable_modlogs;
-          ctx.session.track_topics = user.enable_auto_track_topics;
-          ctx.session.onlyDirectMentions = user.enable_only_direct_mentions;
-          ctx.session.ignoreNestedQuotes = user.enable_ignore_nested_quotes;
-          ctx.session.newNotifications = user.enable_new_notifications;
-          ctx.session.alternative_usernames = user.alternative_usernames;
-          ctx.session.isGroup = ctx.chat.type !== 'private';
+          hydrateSessionFromUser(ctx.session, user, ctx.chat.type !== 'private');
         }
       }
       await next();
@@ -241,27 +231,24 @@ class TelegramBot {
 
     this.instance.use(
       conversations({
-        storage: new RedisAdapter({
-          instance: new IORedis({
-            host: redis.host,
-            port: redis.port,
-            password: redis.password,
-            db: 2,
-            keyPrefix: 'convo:',
+        storage: {
+          type: 'key',
+          version: 1,
+          adapter: new RedisAdapter({
+            instance: new IORedis({
+              host: redis.host,
+              port: redis.port,
+              password: redis.password,
+              db: 2,
+              keyPrefix: 'convo:',
+            }),
           }),
-        }),
+        },
       }),
     );
     // Allow /reset to exit active conversations before conversation middleware intercepts updates.
     this.instance.chatType('private').command('reset', resetCommand);
     this.instance.use(
-      async (ctx, next) => {
-        // Retire saved conversations with the old, incompatible replay format.
-        await ctx.conversation.exit('addTrackedBoard');
-        await ctx.conversation.exit('addTrackedUser');
-        await ctx.conversation.exit('addIgnoredBoard');
-        await next();
-      },
       createConversation(setupConversation, {
         id: 'setup',
         plugins: [hydrate(), uidHelpInlineMenu],

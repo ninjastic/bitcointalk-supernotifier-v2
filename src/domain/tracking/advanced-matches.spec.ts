@@ -3,7 +3,12 @@ import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 
-import { createAdvancedMatch, removeAdvancedMatch, updateAdvancedMatch } from './advanced-matches';
+import {
+  createAdvancedMatch,
+  findAdvancedMatchById,
+  removeAdvancedMatch,
+  updateAdvancedMatch,
+} from './advanced-matches';
 
 function makeFullMatch(id = 'am-1', telegramId = '42') {
   return {
@@ -86,7 +91,9 @@ describe('advanced-matches domain', () => {
     const tx = {
       update: jest.fn().mockReturnValue({
         set: jest.fn().mockReturnValue({
-          where: jest.fn().mockResolvedValue(undefined),
+          where: jest.fn().mockReturnValue({
+            returning: jest.fn().mockResolvedValue([{ id: 'am-1' }]),
+          }),
         }),
       }),
       delete: jest.fn().mockImplementation(() => ({
@@ -119,6 +126,43 @@ describe('advanced-matches domain', () => {
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches');
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:id:am-1');
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
+  });
+
+  test('findAdvancedMatchById does not cache undefined', async () => {
+    jest.spyOn(cache, 'recover').mockResolvedValue(null);
+    const saveSpy = jest.spyOn(cache, 'save').mockResolvedValue('OK');
+    jest.spyOn(db.query.advancedMatches, 'findFirst').mockResolvedValue(undefined);
+
+    expect(await findAdvancedMatchById('missing')).toBeUndefined();
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  test('updateAdvancedMatch throws without touching children or cache when missing', async () => {
+    const deleteMock = jest.fn();
+    const insertMock = jest.fn();
+    const tx = {
+      update: jest.fn().mockReturnValue({
+        set: jest.fn().mockReturnValue({
+          where: jest.fn().mockReturnValue({
+            returning: jest.fn().mockResolvedValue([]),
+          }),
+        }),
+      }),
+      delete: deleteMock,
+      insert: insertMock,
+    };
+
+    jest
+      .spyOn(db, 'transaction')
+      .mockImplementation(async (fn) => fn(tx as unknown as Parameters<typeof fn>[0]));
+    const invalidateSpy = jest.spyOn(cache, 'invalidate').mockResolvedValue();
+
+    await expect(updateAdvancedMatch('missing', '42', { authors: ['hal'] })).rejects.toThrow(
+      'Advanced match does not exist.',
+    );
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(insertMock).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   test('removeAdvancedMatch deletes and invalidates all 3 cache keys', async () => {

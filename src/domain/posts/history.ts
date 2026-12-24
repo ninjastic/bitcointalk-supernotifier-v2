@@ -1,17 +1,13 @@
-import { appendRecipient } from '##/platform/db/recipients';
 import type { estypes } from '@elastic/elasticsearch';
-import type { NewPostHistory, Post, PostHistory } from '##/platform/db/types';
+import type { PostHistory } from '##/platform/db/types';
 
-import { sub } from 'date-fns';
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { postsHistory } from '##/platform/db/schema';
 import { getElasticClient } from '##/platform/elastic/client';
 
 import { getBoardChildIds } from './boards';
-
-export type PostHistoryWithPost = PostHistory & { post: Post };
 
 export interface FindAllPostsHistoryConditions {
   author?: string;
@@ -22,14 +18,6 @@ export interface FindAllPostsHistoryConditions {
   before_date?: string;
   last?: string;
   limit?: number;
-}
-
-export async function savePostHistory(data: NewPostHistory): Promise<PostHistory> {
-  const [saved] = await db
-    .insert(postsHistory)
-    .values({ ...data, date: data.date instanceof Date ? data.date : new Date(data.date) })
-    .returning();
-  return saved;
 }
 
 export async function findOnePostHistory({
@@ -45,44 +33,6 @@ export async function findOnePostHistory({
     .where(and(eq(postsHistory.post_id, post_id), eq(postsHistory.version, version)))
     .limit(1);
   return rows[0];
-}
-
-export async function findLatestUncheckedPostsHistory(
-  limit?: number,
-): Promise<PostHistoryWithPost[]> {
-  const rows = await db.query.postsHistory.findMany({
-    where: and(
-      eq(postsHistory.checked, false),
-      eq(postsHistory.deleted, false),
-      gte(postsHistory.date, sub(new Date(), { hours: 3 })),
-    ),
-    orderBy: [desc(postsHistory.post_id)],
-    with: { post: true },
-    limit,
-  });
-  return rows as PostHistoryWithPost[];
-}
-
-export async function setPostHistoryChecked(postId: number, version: number): Promise<void> {
-  await db
-    .update(postsHistory)
-    .set({ checked: true })
-    .where(and(eq(postsHistory.post_id, postId), eq(postsHistory.version, version)));
-}
-
-export async function setPostHistoryNotified(postId: number, telegramId: string): Promise<void> {
-  const existing = await findOnePostHistory({ post_id: postId, version: 1 });
-  if (!existing) {
-    throw new Error(`Post history for post ${postId} v1 not found`);
-  }
-
-  await db
-    .update(postsHistory)
-    .set({
-      notified: true,
-      notified_to: appendRecipient(postsHistory.notified_to, telegramId),
-    })
-    .where(eq(postsHistory.id, existing.id));
 }
 
 export async function findAllPostsHistoryES(conditions: FindAllPostsHistoryConditions): Promise<{

@@ -1,4 +1,4 @@
-import { Queue, QueueEvents } from 'bullmq';
+import { Queue } from 'bullmq';
 
 import { getRedisConfig } from '##/platform/cache/cache';
 
@@ -13,7 +13,6 @@ export type TelegramQueue = Queue<
 >;
 
 let telegramQueueInstance: TelegramQueue | undefined;
-let telegramQueueEventsInstance: QueueEvents | undefined;
 
 export function getTelegramQueue(): TelegramQueue {
   if (!telegramQueueInstance) {
@@ -32,15 +31,6 @@ export function getTelegramQueue(): TelegramQueue {
     });
   }
   return telegramQueueInstance;
-}
-
-export function getTelegramQueueEvents(): QueueEvents {
-  if (!telegramQueueEventsInstance) {
-    telegramQueueEventsInstance = new QueueEvents(TELEGRAM_QUEUE_NAME, {
-      connection: { ...getRedisConfig(), connectionName: 'TelegramQueueEvents' },
-    });
-  }
-  return telegramQueueEventsInstance;
 }
 
 export async function addTelegramJob<T extends RecipeNames>(recipe: T, data: RecipeMetadata[T]) {

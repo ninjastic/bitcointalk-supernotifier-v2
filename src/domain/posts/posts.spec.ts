@@ -3,7 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { db } from '##/platform/db/client';
 
-import { findPosts, findPostsFromList, markPostsChecked } from './posts';
+import { findPosts, findPostsFromList } from './posts';
 
 const dialect = new PgDialect();
 
@@ -33,25 +33,6 @@ describe('posts domain', () => {
     const compiled = dialect.sqlToQuery(capturedWhere as never);
     expect(compiled.sql).toContain('lower("posts"."author") = $1');
     expect(compiled.params).toEqual(['satoshi']);
-  });
-
-  test('markPostsChecked short-circuits on empty array and uses IN clause for non-empty', async () => {
-    const updateSpy = jest.spyOn(db, 'update');
-    await markPostsChecked([]);
-    expect(updateSpy).not.toHaveBeenCalled();
-
-    let capturedWhere: unknown;
-    const whereMock = jest.fn().mockImplementation(async (expr) => {
-      capturedWhere = expr;
-    });
-    const setMock = jest.fn().mockReturnValue({ where: whereMock });
-    updateSpy.mockReturnValue({ set: setMock } as unknown as ReturnType<typeof db.update>);
-
-    await markPostsChecked([101, 102]);
-    expect(setMock).toHaveBeenCalledWith({ checked: true });
-    const compiled = dialect.sqlToQuery(capturedWhere as never);
-    expect(compiled.sql).toContain('in ($1, $2)');
-    expect(compiled.params).toEqual([101, 102]);
   });
 
   test('findPostsFromList short-circuits on empty array and queries by inArray', async () => {

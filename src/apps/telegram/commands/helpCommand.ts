@@ -14,7 +14,7 @@ async function helpCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
     },
     {
       command: '/alt USERNAME',
-      description: 'Sets an alternative (extra) username for mention notifications.',
+      description: 'Adds an alternative (extra) username for mention notifications.',
     },
     {
       command: '/setMerit XXX',

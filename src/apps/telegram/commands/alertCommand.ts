@@ -2,17 +2,14 @@ import type { CommandContext } from 'grammy';
 
 import { findAllUsers } from '##/domain/users/users';
 import { cache } from '##/platform/cache/cache';
-import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
 import { InlineKeyboard } from 'grammy';
 import { randomUUID } from 'node:crypto';
 
 import type IMenuContext from '../types/IMenuContext';
 import { pendingAlertKey } from '../callbacks/handle-alert-confirmation';
+import { isAdmin } from '../utils';
 
 const ALERT_PENDING_TTL_SECONDS = 600;
-function isAdmin(ctx: IMenuContext): boolean {
-  return String(ctx.chat.id) === String(ADMIN_TELEGRAM_ID);
-}
 
 async function alertCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
   if (!isAdmin(ctx)) {

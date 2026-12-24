@@ -120,7 +120,9 @@ export async function findAdvancedMatchById(
   if (cached) return cached;
 
   const row = await findOneAdvancedMatch({ id });
-  await cache.save(cacheKey, row, 'EX', 1800);
+  if (row) {
+    await cache.save(cacheKey, row, 'EX', 1800);
+  }
   return row;
 }
 
@@ -210,24 +212,23 @@ export async function updateAdvancedMatch(
   telegramId: string,
   data: UpdateAdvancedMatchInput,
 ): Promise<AdvancedMatchWithRelations> {
-  const existing = await findOneAdvancedMatch({ id, telegram_id: telegramId });
-
-  if (!existing) {
-    throw new Error('Advanced match does not exist.');
-  }
-
   const { authors, board_ids, topic_ids, ...parentPatch } = data;
   validateRegex(parentPatch.title_regex);
   validateRegex(parentPatch.content_regex);
 
   await db.transaction(async (tx) => {
-    await tx
+    const [updatedRow] = await tx
       .update(advancedMatches)
       .set({
         ...parentPatch,
         updated_at: new Date(),
       })
-      .where(and(eq(advancedMatches.id, id), eq(advancedMatches.telegram_id, telegramId)));
+      .where(and(eq(advancedMatches.id, id), eq(advancedMatches.telegram_id, telegramId)))
+      .returning({ id: advancedMatches.id });
+
+    if (!updatedRow) {
+      throw new Error('Advanced match does not exist.');
+    }
 
     if (authors !== undefined) {
       await tx.delete(advancedMatchAuthors).where(eq(advancedMatchAuthors.advanced_match_id, id));

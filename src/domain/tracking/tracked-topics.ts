@@ -4,16 +4,11 @@ import type { DeleteResult, Post, TrackedTopic, TrackedTopicUser } from '##/plat
 import { and, eq, sql } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
-import { db, pool } from '##/platform/db/client';
+import { db } from '##/platform/db/client';
 import { posts, trackedTopics, trackedTopicsUsers } from '##/platform/db/schema';
 import { addForumScraperJob } from '##/platform/queues/forum-scraper';
 
 export type TrackedTopicWithPost = TrackedTopic & { post?: Post | null };
-
-export interface TrackedTopicWithReturningUser extends TrackedTopic {
-  telegram_id: string | null;
-  username: string | null;
-}
 
 export async function findTrackedTopicByTopicId(
   topicId: number,
@@ -61,17 +56,6 @@ export async function findTrackedTopicsWithUsers(): Promise<TrackedTopic[]> {
     .select()
     .from(trackedTopics)
     .where(sql`array_length(${trackedTopics.tracking}, 1) > 0`);
-}
-
-export async function findAllTrackedTopicsReturningUsers(): Promise<
-  TrackedTopicWithReturningUser[]
-> {
-  const result = await pool.query<TrackedTopicWithReturningUser>(
-    `SELECT * FROM tracked_topics
-     LEFT JOIN users ON users.telegram_id = ANY(tracked_topics.tracking)
-     WHERE array_length(tracked_topics.tracking, 1) > 0`,
-  );
-  return result.rows;
 }
 
 export async function ensureTrackedTopic(topicId: number): Promise<TrackedTopicWithPost> {
@@ -154,7 +138,9 @@ export async function findPostByTrackedTopic(topicId: number): Promise<Post | un
     : await db.select().from(posts).where(eq(posts.topic_id, topicId)).limit(1);
   const post = postRows[0];
 
-  await cache.save(cacheKey, post, 'EX', 1800);
+  if (post) {
+    await cache.save(cacheKey, post, 'EX', 1800);
+  }
   return post;
 }
 

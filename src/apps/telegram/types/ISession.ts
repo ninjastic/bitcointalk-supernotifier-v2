@@ -43,11 +43,9 @@ export default interface ISession {
   track_topics: boolean;
   alternative_usernames?: Array<string>;
   isGroup?: boolean;
-  addTrackedTopicUserTopicId?: number;
   trackedTopicsSearch?: string | null;
   page?: number;
   advancedMatchDraft?: AdvancedMatchDraft | null;
-  advancedMatchDraftField?: AdvancedMatchDraftField | null;
   advancedMatchCurrentMatchId?: string | null;
   advancedMatchListPage?: number;
   selectedTrackedBoardId?: number | null;

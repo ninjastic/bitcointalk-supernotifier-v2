@@ -57,7 +57,9 @@ export async function findTrackedPhraseById(id: string): Promise<TrackedPhrase |
 
   const rows = await findTrackedPhrases({ id });
   const row = rows[0];
-  await cache.save(cacheKey, row, 'EX', 1800);
+  if (row) {
+    await cache.save(cacheKey, row, 'EX', 1800);
+  }
   return row;
 }
 
@@ -92,14 +94,17 @@ export async function createTrackedPhrase({
 }
 
 export async function removeTrackedPhrase(id: string, telegramId?: string): Promise<TrackedPhrase> {
-  const existing = (await findTrackedPhrases({ id, telegram_id: telegramId }))[0];
-  if (!existing) {
+  const condition =
+    telegramId !== undefined
+      ? and(eq(trackedPhrases.id, id), eq(trackedPhrases.telegram_id, telegramId))
+      : eq(trackedPhrases.id, id);
+  const [deleted] = await db.delete(trackedPhrases).where(condition).returning();
+  if (!deleted) {
     throw new Error('Tracked phrase does not exist.');
   }
 
-  await db.delete(trackedPhrases).where(eq(trackedPhrases.id, existing.id));
-  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${existing.telegram_id}`);
-  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${existing.id}`);
+  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${deleted.telegram_id}`);
+  await cache.invalidate(`${TRACKED_PHRASES_CACHE}:${deleted.id}`);
   await cache.invalidate(TRACKED_PHRASES_CACHE);
-  return existing;
+  return deleted;
 }

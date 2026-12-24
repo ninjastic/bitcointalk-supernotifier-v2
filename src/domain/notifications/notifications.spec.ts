@@ -7,7 +7,6 @@ import {
   buildMetadataPredicates,
   createNotification,
   findManyNotificationsByTelegramAndPostId,
-  findManyNotificationsByType,
   findOneNotification,
   NotificationType,
 } from './notifications';
@@ -118,17 +117,12 @@ describe('notifications domain', () => {
       metadata: { post_id: 99, phrase: 'hal' },
     });
 
-    await findManyNotificationsByType(NotificationType.TRACKED_BOARD, [
-      { telegram_id: '10', metadata: { post_id: 99, board_id: 1 } },
-    ]);
-
     await findManyNotificationsByTelegramAndPostId([{ telegram_id: '10', post_id: 99 }]);
 
-    expect(capturedSql).toHaveLength(3);
+    expect(capturedSql).toHaveLength(2);
     expect(capturedSql[0]).toContain("metadata\"->>'post_id' =");
     expect(capturedSql[0]).toContain("metadata\"->>'phrase' =");
-    expect(capturedSql[1]).toContain("metadata\"->>'board_id' =");
-    expect(capturedSql[2]).toContain("metadata\"->>'post_id' =");
+    expect(capturedSql[1]).toContain("metadata\"->>'post_id' =");
     for (const sqlText of capturedSql) {
       expect(sqlText).not.toContain('@>');
     }
@@ -136,7 +130,6 @@ describe('notifications domain', () => {
 
   test('findMany helpers short-circuit on empty input', async () => {
     const selectSpy = jest.spyOn(db, 'select');
-    expect(await findManyNotificationsByType(NotificationType.MERIT, [])).toEqual([]);
     expect(await findManyNotificationsByTelegramAndPostId([])).toEqual([]);
     expect(selectSpy).not.toHaveBeenCalled();
   });

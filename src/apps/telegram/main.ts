@@ -34,8 +34,8 @@ async function main() {
       await deleteFeedback(bot.instance.api, data.chatId, data.messageId);
     },
     sendMentionNotification: async (job) => {
-      const { user, post, history, mentionType } = job.data;
-      await sendMentionNotification({ bot, job, user, post, history, mentionType });
+      const { user, post, mentionType } = job.data;
+      await sendMentionNotification({ bot, job, user, post, mentionType });
     },
     sendMeritNotification: async (job) => {
       const { merit, user, scrapedPostTitle = null } = job.data;
@@ -144,28 +144,28 @@ async function main() {
     },
   );
 
-  worker.on('active', async (job: Job) => {
+  worker.on('active', (job: Job) => {
     logger.debug(
       { jobName: job.name, jobId: job.id, data: job.data },
       `[${worker.name}][Worker][${job.id}] Active ${job.name}`,
     );
   });
 
-  worker.on('completed', async (job: Job) => {
+  worker.on('completed', (job: Job) => {
     logger.debug(
       { jobName: job.name, jobId: job.id, value: job.returnvalue, data: job.data },
       `[${worker.name}][Worker][${job.id}] Completed ${job.name}`,
     );
   });
 
-  worker.on('failed', async (job, error) => {
+  worker.on('failed', (job, error) => {
     logger.warn(
       { jobName: job?.name, jobId: job?.id, error },
       `[${worker.name}][Worker][${job?.id ?? 'unknown'}] Failed for ${job?.failedReason ?? error.message}`,
     );
   });
 
-  worker.on('error', async (error) => {
+  worker.on('error', (error) => {
     logger.error(error, `[${worker.name}][Worker] Error`);
   });
 

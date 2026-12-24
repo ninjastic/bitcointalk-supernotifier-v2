@@ -114,10 +114,6 @@ export function mainMenuHtml(ctx: IMenuContext): string {
   return `Hello, <b>${escape(username)}</b>.\nWhat would you like to manage?\n\nRun /help to see all available commands.`;
 }
 
-export async function replyRichMenu(ctx: IMenuContext, html: string, menu: Menu<IMenuContext>) {
-  await ctx.replyWithRichMessage({ html }, { reply_markup: menu });
-}
-
 export async function editRichMenu(ctx: IMenuContext, html: string, menu: Menu<IMenuContext>) {
   const message = ctx.callbackQuery?.message;
   if (!message) return;

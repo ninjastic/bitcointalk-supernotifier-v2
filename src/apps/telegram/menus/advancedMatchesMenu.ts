@@ -164,7 +164,6 @@ export const advancedMatchListMenu = new Menu<IMenuContext>('aml')
   .row()
   .text('✨ Add new', async (ctx) => {
     ctx.session.advancedMatchDraft = { only_topics: false };
-    ctx.session.advancedMatchDraftField = null;
     await ctx.conversation.exit('addAdvancedMatch');
     await ctx.conversation.enter('addAdvancedMatch', { overwrite: true });
   })
@@ -172,7 +171,6 @@ export const advancedMatchListMenu = new Menu<IMenuContext>('aml')
     ctx.session.advancedMatchListPage = 0;
     ctx.session.advancedMatchCurrentMatchId = null;
     ctx.session.advancedMatchDraft = null;
-    ctx.session.advancedMatchDraftField = null;
     await editHtml(ctx, '<b>Notify me about...</b>\n\nChoose what should trigger notifications.');
   });
 
@@ -208,7 +206,6 @@ export const advancedMatchInfoMenu = new Menu<IMenuContext>('ami')
         })) || [],
       only_topics: advancedMatch.only_topics,
     };
-    ctx.session.advancedMatchDraftField = null;
     await ctx.conversation.exit('addAdvancedMatch');
     await ctx.conversation.enter('addAdvancedMatch', { overwrite: true });
   })

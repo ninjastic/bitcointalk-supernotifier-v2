@@ -4,7 +4,6 @@ import type { RecipeMetadata } from '##/platform/queues/types';
 import { buildMentionNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
 import { createNotification, NotificationType } from '##/domain/notifications/notifications';
-import { setPostHistoryNotified } from '##/domain/posts/history';
 import { setPostNotified } from '##/domain/posts/posts';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
@@ -21,7 +20,6 @@ export async function sendMentionNotification({
   job,
   post,
   user,
-  history,
   mentionType,
 }: MentionNotificationData): Promise<boolean> {
   const postLength = (await cache.recover<number>(`${user.telegram_id}:postLength`)) ?? 150;
@@ -36,21 +34,17 @@ export async function sendMentionNotification({
   const sentMessage = await sendRichTelegramMessage(bot, user.telegram_id, message, job);
 
   logger.info(
-    { telegram_id: user.telegram_id, post_id: post.post_id, history, message },
+    { telegram_id: user.telegram_id, post_id: post.post_id, message },
     'Mention notification was sent',
   );
 
-  if (history) {
-    await setPostHistoryNotified(post.post_id, user.telegram_id);
-  } else {
-    await setPostNotified(post.post_id, user.telegram_id);
-  }
+  await setPostNotified(post.post_id, user.telegram_id);
 
   await createNotification({
     id: sentMessage.notificationId,
     type: NotificationType.POST_MENTION,
     telegram_id: user.telegram_id,
-    metadata: { post_id: post.post_id, history },
+    metadata: { post_id: post.post_id, history: false },
   });
 
   return true;

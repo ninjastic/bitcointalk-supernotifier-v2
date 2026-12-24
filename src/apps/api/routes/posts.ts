@@ -9,7 +9,6 @@ import Joi from 'joi';
 import { getBoardChildIds, getBoardsList } from '##/domain/posts/boards';
 import { findAllPostsHistoryES, findOnePostHistory } from '##/domain/posts/history';
 import { getPostsFromListES, searchPostsES } from '##/domain/posts/posts';
-import { getNextPostChangeCheck } from '##/domain/posts/versions';
 import { cache } from '##/platform/cache/cache';
 import { getElasticClient } from '##/platform/elastic/client';
 import logger from '##/platform/logger';
@@ -669,7 +668,6 @@ postsRouter.get(
     try {
       const postId = Number(request.params.post_id);
       const postHistory = await findOnePostHistory({ post_id: postId, version: 1 });
-      const nextCheck = await getNextPostChangeCheck({ post_id: postId });
 
       let sanitized: Record<string, unknown> | null = null;
       if (postHistory) {
@@ -686,7 +684,7 @@ postsRouter.get(
         result: 'success',
         message: null,
         data: {
-          next_check: nextCheck || null,
+          next_check: null,
           post_history: sanitized ? [sanitized] : [],
         },
       });

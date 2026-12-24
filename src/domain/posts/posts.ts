@@ -75,15 +75,6 @@ export async function updatePost(data: NewPost): Promise<Post | undefined> {
   return existing;
 }
 
-export async function markPostsChecked(postIds: number[]): Promise<void> {
-  if (!postIds.length) return;
-  await db.update(posts).set({ checked: true }).where(inArray(posts.post_id, postIds));
-}
-
-export async function setPostChecked(postId: number): Promise<void> {
-  await db.update(posts).set({ checked: true }).where(eq(posts.post_id, postId));
-}
-
 export async function setPostNotified(postId: number, telegramId: string): Promise<void> {
   const [updated] = await db
     .update(posts)

@@ -12,6 +12,7 @@ import type IMenuContext from '../types/IMenuContext';
 
 import { mainMenu } from '../menus/mainMenu';
 import { editHtmlMenu, mainMenuHtml, replyHtmlMenu } from '../menus/menu-utils';
+import { hydrateSessionFromUser } from '../utils';
 
 export function handleStartCallbacks(bot: Bot<IMenuContext>): void {
   bot.callbackQuery('start:menu', async (ctx) => {
@@ -47,17 +48,7 @@ async function startCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
       if (existing.blocked) {
         await updateUserByTelegramId(existing.telegram_id, { blocked: false });
       }
-      ctx.session.username = existing.username;
-      ctx.session.userId = existing.user_id;
-      ctx.session.mentions = existing.enable_mentions;
-      ctx.session.merits = existing.enable_merits;
-      ctx.session.modlogs = existing.enable_modlogs;
-      ctx.session.track_topics = existing.enable_auto_track_topics;
-      ctx.session.onlyDirectMentions = existing.enable_only_direct_mentions;
-      ctx.session.ignoreNestedQuotes = existing.enable_ignore_nested_quotes;
-      ctx.session.newNotifications = existing.enable_new_notifications;
-      ctx.session.alternative_usernames = existing.alternative_usernames;
-      ctx.session.isGroup = false;
+      hydrateSessionFromUser(ctx.session, existing, false);
 
       const keyboard = new InlineKeyboard()
         .text('📋 Open Menu', 'start:menu')

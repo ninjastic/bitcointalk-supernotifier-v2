@@ -1,3 +1,4 @@
+import type { ParsedPost } from '##/domain/posts/scraper/parse-post-html';
 import type {
   AdvancedMatchWithRelations,
   Merit,
@@ -28,15 +29,6 @@ export type RecipeNames =
 
 export type MentionType = 'username' | 'alternative_username' | 'direct_mention' | 'quoted_mention';
 
-export interface ParsedPostResult {
-  success: boolean;
-  failedReason: string | null;
-  scrapedForumDate?: Date;
-  post: Post | null;
-  topic?: Topic;
-  pagePosts: Post[];
-}
-
 export interface ParsedTopicPostResult {
   success: boolean;
   post: Post | null;
@@ -45,7 +37,7 @@ export interface ParsedTopicPostResult {
 }
 
 export interface ForumScraperQueueRecipes {
-  scrapePost: { input: { post_id: number; topic_id?: number }; output: ParsedPostResult };
+  scrapePost: { input: { post_id: number; topic_id?: number }; output: ParsedPost };
   scrapeTopic: { input: { topic_id: number }; output: ParsedTopicPostResult };
   scrapeUserMeritCount: { input: { uid: number }; output: number };
   scrapePostForChanges: { input: { post_id: number; topic_id?: number }; output: PostVersion[] };
@@ -73,7 +65,6 @@ interface SendMeritNotificationMetadata {
 interface SendMentionNotificationMetadata {
   post: Post;
   user: User;
-  history: boolean;
   mentionType: MentionType;
 }
 interface SendTopicTrackingNotificationMetadata {

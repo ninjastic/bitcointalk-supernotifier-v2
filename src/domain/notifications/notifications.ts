@@ -114,28 +114,6 @@ export async function findOneNotification<T extends NotificationType>(
   return rows[0] as unknown as NotificationByType[T] | undefined;
 }
 
-export async function findManyNotificationsByType<T extends NotificationType>(
-  type: T,
-  conditionsList: Array<Omit<FindNotificationConditions<T>, 'type'>>,
-): Promise<Array<NotificationByType[T]>> {
-  if (!conditionsList.length) return [];
-
-  const orClauses = conditionsList.map((conditions) => {
-    const inner: SQL[] = [
-      eq(notifications.telegram_id, conditions.telegram_id),
-      ...buildMetadataPredicates(conditions.metadata),
-    ];
-    return and(...inner)!;
-  });
-
-  const rows = await db
-    .select()
-    .from(notifications)
-    .where(and(eq(notifications.type, type), or(...orClauses)));
-
-  return rows as unknown as Array<NotificationByType[T]>;
-}
-
 export async function findManyNotificationsByTelegramAndPostId(
   conditionsList: Array<{ telegram_id: string; post_id: number }>,
 ): Promise<Notification[]> {

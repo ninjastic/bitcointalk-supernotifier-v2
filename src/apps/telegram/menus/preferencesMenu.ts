@@ -11,15 +11,11 @@ import { cache } from '##/platform/cache/cache';
 import type IMenuContext from '../types/IMenuContext';
 
 import { editHtml, editHtmlMenu } from './menu-utils';
+import { isNotModifiedError } from '../utils';
 
 const SETTINGS_HTML = '<b>Notification settings</b>\n\nManage global notification preferences.';
 const DEFAULT_POST_LENGTH = 150;
 const DEFAULT_MIN_POSTS = 1;
-
-function isNotModifiedError(error: unknown): boolean {
-  const err = error as { description?: string; message?: string };
-  return /message is not modified/i.test(err?.description ?? err?.message ?? '');
-}
 
 async function getPostLength(chatId: string): Promise<number> {
   return (await cache.recover<number>(`${chatId}:postLength`)) ?? DEFAULT_POST_LENGTH;

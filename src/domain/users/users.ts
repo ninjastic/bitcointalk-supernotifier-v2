@@ -138,18 +138,18 @@ export async function updateUserByTelegramId(
   telegramId: string,
   data: UpdateUserInput,
 ): Promise<User> {
-  const existing = await findUserByTelegramId(telegramId);
-  logger.info({ user: existing, data }, 'Updating user');
-
-  if (!existing) {
-    throw new Error(`User ${telegramId} not found while updating`);
-  }
+  logger.info({ telegramId, data }, 'Updating user');
 
   const [updated] = await db
     .update(users)
     .set(data)
     .where(eq(users.telegram_id, telegramId))
     .returning();
+
+  if (!updated) {
+    throw new Error(`User ${telegramId} not found while updating`);
+  }
+
   return updated;
 }
 
@@ -163,18 +163,6 @@ export async function setUserBlocked(telegramId: string): Promise<User> {
 }
 
 export const MAX_ALTERNATIVE_USERNAMES = 5;
-
-export async function setUserAlternativeUsername(
-  telegramId: string,
-  username: string,
-): Promise<User> {
-  const [updated] = await db
-    .update(users)
-    .set({ alternative_usernames: [username.trim()] })
-    .where(eq(users.telegram_id, telegramId))
-    .returning();
-  return updated;
-}
 
 export async function addUserAlternativeUsername(
   telegramId: string,
@@ -233,11 +221,6 @@ export async function updateUserNotification(
   type: UserNotificationToggle,
   value: boolean,
 ): Promise<User> {
-  const existing = await findUserByTelegramId(telegramId);
-  if (!existing) {
-    throw new Error(`User ${telegramId} not found while updating`);
-  }
-
   const patch: UpdateUserInput = {};
   if (type === 'mentions') patch.enable_mentions = value;
   else if (type === 'merits') patch.enable_merits = value;
@@ -253,5 +236,10 @@ export async function updateUserNotification(
     .set(patch)
     .where(eq(users.telegram_id, telegramId))
     .returning();
+
+  if (!updated) {
+    throw new Error(`User ${telegramId} not found while updating`);
+  }
+
   return updated;
 }

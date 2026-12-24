@@ -30,7 +30,7 @@ async function scraper() {
   await loginToForum();
 
   const jobRecipes: ForumScraperJobRecipes = {
-    scrapePost: async (job) => (await scrapePost(job.data.post_id, job.data.topic_id)) as never,
+    scrapePost: async (job) => scrapePost(job.data.post_id, job.data.topic_id),
     scrapeUserMeritCount: async (job) => scrapeUserMeritCount(job.data.uid),
     scrapeTopic: async (job) => {
       const result = await scrapeTopicOp(job.data.topic_id);
@@ -60,14 +60,14 @@ async function scraper() {
     { connection: { ...getRedisConfig(), connectionName: 'ScraperQueue' } },
   );
 
-  worker.on('active', async (job: Job) => {
+  worker.on('active', (job: Job) => {
     logger.debug(
       { jobName: job.name, jobId: job.id, data: job.data },
       `[${worker.name}][Worker] Active ${job.name}`,
     );
   });
 
-  worker.on('completed', async (job: Job) => {
+  worker.on('completed', (job: Job) => {
     if (job.attemptsMade > 1) {
       logger.info(
         { jobName: job.name, jobId: job.id, attemptsMade: job.attemptsMade },
@@ -80,7 +80,7 @@ async function scraper() {
     );
   });
 
-  worker.on('failed', async (job, error) => {
+  worker.on('failed', (job, error) => {
     logger.warn(
       {
         jobName: job?.name,
@@ -94,7 +94,7 @@ async function scraper() {
     );
   });
 
-  worker.on('error', async (error) => {
+  worker.on('error', (error) => {
     logger.error(error, `[${worker.name}][Worker] Error`);
   });
 

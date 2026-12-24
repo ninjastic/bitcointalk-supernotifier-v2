@@ -5,6 +5,8 @@ import { addTrackedTopic } from '##/domain/tracking/tracked-topics';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
+import { isNotModifiedError } from '../utils';
+
 interface TrackingRequest {
   telegram_id: string;
   topic_id: number;
@@ -59,7 +61,7 @@ export function handleTrackTopicRepliesMenu(bot: Bot<IMenuContext>) {
     try {
       await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [[tracked]] } });
     } catch (error) {
-      if (/message is not modified/i.test(error.description ?? '')) return;
+      if (isNotModifiedError(error)) return;
       logger.warn({ error, chatId }, 'Could not update tracking button');
       await ctx.reply(`Now tracking topic #${request.topic_id}. Manage tracked topics in /menu.`);
     }

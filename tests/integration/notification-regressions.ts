@@ -13,7 +13,7 @@ import {
   removeIgnoredTopic,
   findIgnoredTopicByTopicId,
 } from '##/domain/tracking/ignored-topics';
-import { Worker } from 'bullmq';
+import { QueueEvents, Worker } from 'bullmq';
 import { db, pool } from '##/platform/db/client';
 import { cache, getRedisConfig } from '##/platform/cache/cache';
 import { api } from '##/platform/forum/http';
@@ -26,7 +26,6 @@ import {
   getTelegramQueue,
   telegramBackoff,
   TELEGRAM_QUEUE_NAME,
-  getTelegramQueueEvents,
 } from '##/platform/queues/telegram';
 import { checkPosts } from '##/domain/posts/checkers/checker';
 import { findOnePostByPostId, setPostNotified } from '##/domain/posts/posts';
@@ -312,7 +311,7 @@ async function checkRecipients() {
 
 async function delivery() {
   const queue = getTelegramQueue();
-  const events = getTelegramQueueEvents();
+  const events = new QueueEvents(TELEGRAM_QUEUE_NAME, { connection: getRedisConfig() });
   await events.waitUntilReady();
   const attempts = new Map<string, number>();
   const bot = {
@@ -384,7 +383,7 @@ async function delivery() {
     assert.ok((await findOnePostByPostId(2001)).notified_to.includes('803'));
     assert.equal((await findUserByTelegramId('804')).blocked, true);
   } finally {
-    await worker.close();
+    await Promise.all([worker.close(), events.close()]);
   }
 }
 
@@ -465,7 +464,6 @@ export async function notificationRegressions() {
       getForumScraperQueue().close(),
       getForumScraperQueueEvents().close(),
       getTelegramQueue().close(),
-      getTelegramQueueEvents().close(),
     ]);
   }
 }

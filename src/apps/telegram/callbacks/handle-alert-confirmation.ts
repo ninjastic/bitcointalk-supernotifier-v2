@@ -4,14 +4,11 @@ import type { Api, Bot, RawApi } from 'grammy';
 import { getTelegramBot } from '##/apps/telegram/bot';
 import { sendGlobalNotification } from '##/apps/telegram/notifications/send-global-notification';
 import { cache } from '##/platform/cache/cache';
-import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
+
+import { isAdmin } from '../utils';
 
 export function pendingAlertKey(id: string): string {
   return `globalNotificationPending:${id}`;
-}
-
-function isAdmin(ctx: IMenuContext): boolean {
-  return String(ctx.chat.id) === String(ADMIN_TELEGRAM_ID);
 }
 
 export function handleAlertConfirmation(bot: Bot<IMenuContext, Api<RawApi>>): void {

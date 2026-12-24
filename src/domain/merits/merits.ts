@@ -4,10 +4,10 @@ import type { Merit, MeritWithPost, NewMerit } from '##/platform/db/types';
 
 import { load } from 'cheerio';
 import { sub } from 'date-fns';
-import { and, desc, eq, gte, inArray } from 'drizzle-orm';
+import { and, desc, eq, gte } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
-import { db, pool } from '##/platform/db/client';
+import { db } from '##/platform/db/client';
 import { merits } from '##/platform/db/schema';
 import { getElasticClient } from '##/platform/elastic/client';
 import api from '##/platform/forum/http';
@@ -87,25 +87,6 @@ export async function getLatestUncheckedMerits(limit?: number): Promise<MeritWit
   return rows as MeritWithPost[];
 }
 
-export async function setMeritChecked(data: FindMeritConditions): Promise<void> {
-  await db
-    .update(merits)
-    .set({ checked: true })
-    .where(
-      and(
-        eq(merits.date, new Date(data.date)),
-        eq(merits.amount, data.amount),
-        eq(merits.post_id, data.post_id),
-        eq(merits.sender_uid, data.sender_uid),
-      ),
-    );
-}
-
-export async function markMeritsCheckedByIds(ids: string[]): Promise<void> {
-  if (!ids.length) return;
-  await db.update(merits).set({ checked: true }).where(inArray(merits.id, ids));
-}
-
 export async function setMeritNotified(id: string, telegramId: string): Promise<void> {
   const [updated] = await db
     .update(merits)
@@ -116,16 +97,6 @@ export async function setMeritNotified(id: string, telegramId: string): Promise<
     .where(eq(merits.id, id))
     .returning({ id: merits.id });
   if (!updated) throw new Error('merits record missing');
-}
-
-export async function getMeritAmountByUserOnPeriod(
-  authorUid: number,
-): Promise<Array<{ date: string; amount: string }>> {
-  const result = await pool.query<{ date: string; amount: string }>(
-    `SELECT date_trunc('day', date) as date, sum(amount) as amount FROM merits WHERE receiver_uid = $1 GROUP BY 1 ORDER BY 1;`,
-    [authorUid],
-  );
-  return result.rows;
 }
 
 export async function getUserMeritCountOnPeriod({

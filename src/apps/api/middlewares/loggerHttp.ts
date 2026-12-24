@@ -1,5 +1,7 @@
 import pinoHttp from 'pino-http';
 
-const loggerHttp = pinoHttp();
+import logger from '##/platform/logger';
+
+const loggerHttp = pinoHttp({ logger });
 
 export default loggerHttp;

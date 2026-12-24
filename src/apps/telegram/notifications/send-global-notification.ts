@@ -3,14 +3,8 @@ import type TelegramBot from '##/apps/telegram/bot';
 import { checkBotNotificationError } from '##/apps/telegram/send';
 import { findAllUsers } from '##/domain/users/users';
 import { ADMIN_TELEGRAM_ID } from '##/platform/config/constants';
-import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 import { randomUUID } from 'node:crypto';
-
-interface MessageSent {
-  telegramId: string;
-  messageId: number;
-}
 
 export interface GlobalNotificationResult {
   id: string;
@@ -32,7 +26,7 @@ export async function sendGlobalNotification(
   message: string,
 ): Promise<GlobalNotificationResult> {
   const unblockedUsers = await findAllUsers(true);
-  const messageIds: MessageSent[] = [];
+  let succeeded = 0;
   let failed = 0;
 
   await bot.instance.api.sendMessage(
@@ -46,12 +40,12 @@ export async function sendGlobalNotification(
     }
 
     try {
-      const sent = await bot.instance.api.sendMessage(user.telegram_id, message, {
+      await bot.instance.api.sendMessage(user.telegram_id, message, {
         parse_mode: 'HTML',
         reply_markup: { remove_keyboard: true },
       });
       logger.info({ telegram_id: user.telegram_id, message }, 'Global notification was sent');
-      messageIds.push({ telegramId: String(sent.chat.id), messageId: sent.message_id });
+      succeeded += 1;
     } catch (error) {
       failed += 1;
       await checkBotNotificationError(error, user.telegram_id, { message });
@@ -59,18 +53,17 @@ export async function sendGlobalNotification(
   }
 
   const id = randomUUID();
-  await cache.save(`globalNotificationMessages:${id}`, messageIds, 'EX', 300);
 
   await bot.instance.api.sendMessage(
     ADMIN_TELEGRAM_ID,
-    `The messages were sent!\n\nID: ${id}\n\n<b>${messageIds.length}/${unblockedUsers.length} succeeded (${failed} failed)</b>`,
+    `The messages were sent!\n\nID: ${id}\n\n<b>${succeeded}/${unblockedUsers.length} succeeded (${failed} failed)</b>`,
     { parse_mode: 'HTML' },
   );
 
   return {
     id,
     total: unblockedUsers.length,
-    succeeded: messageIds.length,
+    succeeded,
     failed,
   };
 }

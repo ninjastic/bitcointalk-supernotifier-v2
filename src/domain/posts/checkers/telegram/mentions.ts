@@ -44,7 +44,7 @@ function processPost(
       data.push({
         userId: user.id,
         type: NotificationType.POST_MENTION,
-        metadata: { post, user, history: false, mentionType },
+        metadata: { post, user, mentionType },
       });
     } catch (error) {
       logger.error(
