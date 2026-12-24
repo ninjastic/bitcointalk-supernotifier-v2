@@ -13,6 +13,21 @@ import {
 } from '##/domain/notifications/telegram-topics';
 import logger from '##/platform/logger';
 
+class BlockedRecipient extends Error {}
+
+export async function runTelegramJob<T>(job: DeliveryJob, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    if (!(error instanceof BlockedRecipient)) throw error;
+
+    const result = { status: 'skipped', reason: 'user_blocked' } as const;
+    await job.updateProgress({ state: result.status, reason: result.reason });
+    logger.info({ jobName: job.name, reason: result.reason }, 'Telegram notification skipped');
+    return result;
+  }
+}
+
 const blockedErrors = [
   /Forbidden: bot was blocked by the user/i,
   /Forbidden: user is deactivated/i,
@@ -113,7 +128,7 @@ async function resolveTopicThread(
         if (err?.error_code === 403) {
           const blocked = await checkBotNotificationError(error, telegramId);
           if (blocked) {
-            throw new UnrecoverableError(
+            throw new BlockedRecipient(
               err.message ?? err.description ?? 'Telegram user blocked bot',
             );
           }
@@ -198,6 +213,7 @@ export async function sendRichTelegramMessage(
 
   const telegramId = String(chatId);
   const user = await findUserByTelegramId(telegramId);
+  if (user?.blocked) throw new BlockedRecipient('Telegram recipient already blocked');
   const category = job?.name ? recipeTopics[job.name as RecipeNames] : null;
   const threadId =
     category &&
@@ -257,6 +273,8 @@ export async function sendRichTelegramMessage(
   try {
     sent = await deliver();
   } catch (error) {
+    // Topic recreation may already have recorded the block.
+    if (error instanceof BlockedRecipient) throw error;
     const err = error as {
       error_code?: number;
       response?: { error_code?: number; status?: number };
@@ -278,7 +296,8 @@ export async function sendRichTelegramMessage(
     }
     await job?.updateProgress(0);
     const blocked = await checkBotNotificationError(error, telegramId);
-    if (blocked || (status && status >= 400 && status < 500 && status !== 429 && status !== 408)) {
+    if (blocked) throw new BlockedRecipient(err.message ?? 'Telegram recipient blocked');
+    if (status && status >= 400 && status < 500 && status !== 429 && status !== 408) {
       throw new UnrecoverableError(err.message ?? 'Telegram rejected notification');
     }
     throw error;

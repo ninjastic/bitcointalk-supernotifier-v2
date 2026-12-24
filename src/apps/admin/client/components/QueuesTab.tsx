@@ -30,6 +30,20 @@ import { CopyButton, PostChip, TimeBadge, UserChip } from './Shared';
 
 import { Fields, Pager, RawData, useResource } from './Controls';
 
+function jobProgressText({ progress, failedReason }: SerializedQueueJob) {
+  if (failedReason) return failedReason;
+  if (!progress || typeof progress !== 'object') return String(progress ?? '—');
+  if (
+    'state' in progress &&
+    progress.state === 'skipped' &&
+    'reason' in progress &&
+    progress.reason === 'user_blocked'
+  ) {
+    return 'Skipped · Recipient blocked';
+  }
+  return 'View progress';
+}
+
 function JobDetails({ job, onToast }: { job: SerializedQueueJob; onToast: ToastFn }) {
   return (
     <div class="detail-panel">
@@ -626,10 +640,7 @@ export function QueuesTab({
                                 </>
                               )}
                               <span class="truncate progress-text" title={job.failedReason ?? ''}>
-                                {job.failedReason ??
-                                  (typeof job.progress === 'object'
-                                    ? 'View progress'
-                                    : String(job.progress ?? '—'))}
+                                {jobProgressText(job)}
                               </span>
                             </td>
                             <td>

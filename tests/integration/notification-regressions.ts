@@ -48,6 +48,7 @@ import { scrapeModLog } from '##/domain/modlog/scraper';
 import { dispatchNotifications } from '##/domain/notifications/outbox';
 import { setupConversation } from '##/apps/telegram/conversations/setupConversation';
 import { findUserByTelegramId } from '##/domain/users/users';
+import { runTelegramJob } from '##/apps/telegram/send';
 import { sendApiNotification } from '##/apps/telegram/notifications/send-api-notification';
 import { sendTrackedTopicNotification } from '##/apps/telegram/notifications/send-tracked-topic-notification';
 import Checker from '##/apps/simplex/checker';
@@ -493,7 +494,11 @@ async function delivery() {
         if (tries === 2) throw new Error('Lost acknowledgement after database commit');
         return;
       }
-      return sendApiNotification({ job, bot, telegramId: job.data.telegram_id, message: 'test' });
+      return runTelegramJob(job, () =>
+        job.data.telegram_id === '804'
+          ? sendTrackedTopicNotification({ job, bot, telegramId: '804', post })
+          : sendApiNotification({ job, bot, telegramId: job.data.telegram_id, message: 'test' }),
+      );
     },
     { connection: getRedisConfig(), settings: { backoffStrategy: telegramBackoff } },
   );
@@ -506,13 +511,16 @@ async function delivery() {
       ),
       12000,
     );
-    for (const id of ['801', '802', '803', '804', '805']) {
+    for (const id of ['801', '802', '803', '804', '804', '805']) {
       const job = await queue.add('sendApiNotification', { telegram_id: id, message: 'test' });
-      if (id === '804' || id === '805') {
-        await assert.rejects(
-          job.waitUntilFinished(events, 10000),
-          id === '804' ? /blocked/ : /Unconfirmed/,
-        );
+      if (id === '804') {
+        assert.deepEqual(await job.waitUntilFinished(events, 10000), {
+          status: 'skipped',
+          reason: 'user_blocked',
+        });
+        assert.equal(await job.getState(), 'completed');
+      } else if (id === '805') {
+        await assert.rejects(job.waitUntilFinished(events, 10000), /Unconfirmed/);
         assert.equal(await job.getState(), 'failed');
       } else await job.waitUntilFinished(events, 10000);
     }

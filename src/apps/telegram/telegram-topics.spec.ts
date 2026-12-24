@@ -4,7 +4,12 @@ import type { RecipeNames } from '##/platform/queues/types';
 import * as topics from '##/domain/notifications/telegram-topics';
 import * as users from '##/domain/users/users';
 import logger from '##/platform/logger';
-import { clearTopicCreateCooldowns, sendRichTelegramMessage, type DeliveryJob } from './send';
+import {
+  clearTopicCreateCooldowns,
+  runTelegramJob,
+  sendRichTelegramMessage,
+  type DeliveryJob,
+} from './send';
 
 const previous = process.env.TELEGRAM_NOTIFICATION_TOPICS;
 const routes: Record<RecipeNames, string | null> = {
@@ -344,4 +349,54 @@ test('topicsAvailableFor handles unset, off, all, valid lists and warns once per
     );
   }
   expect(logger.warn).toHaveBeenCalledTimes(2);
+});
+
+for (const description of [
+  'Forbidden: bot was blocked by the user',
+  'Forbidden: user is deactivated',
+  'Forbidden: bot was kicked from the group chat',
+  'Forbidden: the group chat was deleted',
+  'Bad Request: chat not found',
+]) {
+  test(`worker skips unavailable recipients for ${description}`, async () => {
+    const { job, send, deliver, user } = fixture('sendMentionNotification');
+    const block = jest.spyOn(users, 'setUserBlocked').mockResolvedValue(user);
+    send.mockRejectedValueOnce({
+      error_code: description.startsWith('Forbidden') ? 403 : 400,
+      description,
+    });
+    const skipped = { status: 'skipped', reason: 'user_blocked' } as const;
+    expect(await runTelegramJob(job, deliver)).toEqual(skipped);
+    expect(job.progress).toEqual({ state: 'skipped', reason: 'user_blocked' });
+    expect(block).toHaveBeenCalledWith('701');
+    user.blocked = true;
+    job.progress = 0;
+    expect(await runTelegramJob(job, deliver)).toEqual(skipped);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(block).toHaveBeenCalledTimes(1);
+  });
+}
+
+test('worker propagates unrelated Telegram permission failures', async () => {
+  const { job, send, deliver } = fixture('sendMentionNotification');
+  send.mockRejectedValueOnce({ error_code: 403, description: 'Forbidden: not enough rights' });
+  await expect(runTelegramJob(job, deliver)).rejects.toThrow('Telegram rejected notification');
+});
+
+test('worker skips a blocked recipient during topic recreation', async () => {
+  const { job, send, deliver, createForumTopic, user } = fixture('sendMentionNotification');
+  const block = jest.spyOn(users, 'setUserBlocked').mockResolvedValue(user);
+  jest
+    .spyOn(topics, 'getTelegramTopicThread')
+    .mockResolvedValueOnce(17)
+    .mockResolvedValue(undefined);
+  send.mockRejectedValueOnce(missing);
+  createForumTopic.mockRejectedValueOnce({
+    error_code: 403,
+    description: 'Forbidden: bot was blocked by the user',
+  });
+  expect(await runTelegramJob(job, deliver)).toEqual({ status: 'skipped', reason: 'user_blocked' });
+  expect(block).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(job.progress).toEqual({ state: 'skipped', reason: 'user_blocked' });
 });

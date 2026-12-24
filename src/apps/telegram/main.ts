@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { runTelegramJob } from './send';
 import { deleteFeedback } from './feedback';
 import type { Job } from 'bullmq';
 
@@ -151,7 +152,7 @@ async function main() {
         throw new Error(`No job recipe for ${job.name}`);
       }
 
-      await (jobRecipe as (job: Job) => Promise<void>)(job);
+      return runTelegramJob(job, () => (jobRecipe as (job: Job) => Promise<void>)(job));
     },
     {
       connection: { ...getRedisConfig(), connectionName: 'TelegramQueue' },
