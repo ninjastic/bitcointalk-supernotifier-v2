@@ -138,6 +138,7 @@ async function main() {
     },
     {
       connection: { ...getRedisConfig(), connectionName: 'TelegramQueue' },
+      concurrency: 3,
       settings: { backoffStrategy: telegramBackoff },
       limiter: { max: 10, duration: 1000 },
     },
