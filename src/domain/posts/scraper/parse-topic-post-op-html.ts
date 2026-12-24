@@ -83,11 +83,8 @@ export function parseTopicPostOpHtml(html: string): ParsedTopicPost {
     author_uid: authorUid,
     content,
     date,
-    boards: [],
     board_id: boardsArray[boardsArray.length - 1] ?? null,
     checked: false,
-    notified: false,
-    notified_to: [],
   };
 
   const topic: NewTopic = {

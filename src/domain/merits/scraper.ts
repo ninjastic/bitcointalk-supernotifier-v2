@@ -101,8 +101,6 @@ async function parseRecentMeritElement(
     date,
     post_id: postId,
     topic_id: topicId,
-    notified: false,
-    notified_to: [],
     checked: false,
   };
 

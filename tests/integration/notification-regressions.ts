@@ -65,11 +65,11 @@ import Db from '##/apps/simplex/db';
 
 async function setupPreferences() {
   await pool.query(`
-    INSERT INTO posts(post_id, topic_id, title, author, author_uid, content, date, boards, notified_to)
-    VALUES (43, 13, 'Reply', 'Author', 10, 'Text', now(), '{}', '{}'),
-           (44, 13, 'Reply', 'Shared', 21, 'Text', now(), '{}', '{}'),
-           (45, 13, 'Reply', 'shared', 22, 'Text', now(), '{}', '{}'),
-           (46, 13, 'Reply', 'Guest', -1, 'Text', now(), '{}', '{}')
+    INSERT INTO posts(post_id, topic_id, title, author, author_uid, content, date)
+    VALUES (43, 13, 'Reply', 'Author', 10, 'Text', now()),
+           (44, 13, 'Reply', 'Shared', 21, 'Text', now()),
+           (45, 13, 'Reply', 'shared', 22, 'Text', now()),
+           (46, 13, 'Reply', 'Guest', -1, 'Text', now())
   `);
   for (const { choice, inputs, username, uid } of [
     { choice: 'direct', inputs: ['  aUthor  '], username: 'aUthor', uid: 10 },
@@ -268,13 +268,13 @@ async function checkRecipients() {
     INSERT INTO users(telegram_id,alternative_usernames,enable_mentions,enable_merits)
     SELECT n,'{}',false,false FROM generate_series(801,806) n;
     INSERT INTO tracked_boards(board_id,telegram_id) VALUES (1,804),(1,805);
-    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id,notified_to)
-      VALUES (2001,13,'Reply','Writer',902,'Listener',now(),'{}',1,'{}'),
-      (2002,21,'Opening','Writer',902,'Listener',now(),'{}',1,'{}'),
-      (2003,22,'Delete me','Another',8000,'Text',now(),'{}',1,'{}');
-    INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id,notified_to)
-      VALUES (1,'Donor',888,'Writer',902,now(),2002,21,'{}');
-    INSERT INTO modlog(type,user_id,notified_to) VALUES ('nuke_user',0,'{}'), ('sig_ban',902,'{}'), ('sig_ban_removed',902,'{}');
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id)
+      VALUES (2001,13,'Reply','Writer',902,'Listener',now(),1),
+      (2002,21,'Opening','Writer',902,'Listener',now(),1),
+      (2003,22,'Delete me','Another',8000,'Text',now(),1);
+    INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id)
+      VALUES (1,'Donor',888,'Writer',902,now(),2002,21);
+    INSERT INTO modlog(type,user_id) VALUES ('nuke_user',0), ('sig_ban',902), ('sig_ban_removed',902);
   `);
   await cache.save('805:minTrackedBoardAuthorPostCount', 3);
   await checkPosts();
@@ -338,8 +338,8 @@ async function checkRecipients() {
   await queue.drain();
   // Include the current post at an inclusive threshold above the old 100-row cap.
   await pool.query(`
-    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id,notified_to,checked)
-    SELECT n,33,'Title '||n,'Regular',707,'Text',now(),'{}',1,'{}',true FROM generate_series(3000,3100) n;
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id,checked)
+    SELECT n,33,'Title '||n,'Regular',707,'Text',now(),1,true FROM generate_series(3000,3100) n;
     INSERT INTO topics(topic_id,post_id) VALUES (33,3000);
   `);
   await cache.save('804:minTrackedBoardAuthorPostCount', 101);
@@ -397,9 +397,9 @@ async function checkRecipients() {
   });
   // Warm caches while user 950 is blocked.
   await pool.query(`
-    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id)
-    VALUES (3200,34,'Blocked','Other',708,'unblocktoken',now(),'{}',1),
-           (3201,35,'Blocked2','Other',708,'unblockadv',now(),'{}',1);
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id)
+    VALUES (3200,34,'Blocked','Other',708,'unblocktoken',now(),1),
+           (3201,35,'Blocked2','Other',708,'unblockadv',now(),1);
   `);
   await checkPosts();
   assert.equal(
@@ -410,9 +410,9 @@ async function checkRecipients() {
   );
   await pool.query('UPDATE users SET blocked = false WHERE telegram_id = 950');
   await pool.query(`
-    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id)
-    VALUES (3202,36,'Unblocked','Other',708,'unblocktoken',now(),'{}',1),
-           (3203,37,'Unblocked2','Other',708,'unblockadv',now(),'{}',1);
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,board_id)
+    VALUES (3202,36,'Unblocked','Other',708,'unblocktoken',now(),1),
+           (3203,37,'Unblocked2','Other',708,'unblockadv',now(),1);
   `);
   await checkPosts();
   const unblockedJobs = (await db.query.telegramOutbox.findMany())
@@ -557,13 +557,13 @@ async function simplex() {
     const stamp = new Date();
     for (const postId of [4002, 4001]) {
       await pool.query(
-        `INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,notified_to)
-        VALUES ($1,40,'Hello','Other',403,'Hello @SimpleUser',now(),'{}','{}')`,
+        `INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date)
+        VALUES ($1,40,'Hello','Other',403,'Hello @SimpleUser',now())`,
         [postId],
       );
       await pool.query(
-        `INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id,notified_to)
-        VALUES (2,'Other',403,'SimpleUser',401,$1,$2,40,'{}')`,
+        `INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id)
+        VALUES (2,'Other',403,'SimpleUser',401,$1,$2,40)`,
         [stamp, postId],
       );
       await checker.run();

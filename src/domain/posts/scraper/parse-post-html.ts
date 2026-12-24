@@ -123,11 +123,8 @@ export function parsePostHtml(html: string, postId: number): ParsedPost {
       author_uid: authorUid,
       content,
       date,
-      boards: [],
       board_id: boardsArray[boardsArray.length - 1] ?? null,
       checked: false,
-      notified: false,
-      notified_to: [],
       edited: editedDate && isValid(editedDate) ? editedDate : null,
     };
   });

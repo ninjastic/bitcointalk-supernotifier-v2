@@ -13,8 +13,8 @@ withTestServices(async () => {
       INSERT INTO boards (board_id, name) VALUES (1, 'Test');
       INSERT INTO advanced_matches (telegram_id) VALUES (42);
       INSERT INTO advanced_match_boards (advanced_match_id, board_id) SELECT id, 1 FROM advanced_matches;
-      INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, boards, notified_to)
-      VALUES (42, 13, 'Topic', 'Author', 10, 'Text', now(), '{}', '{12,13}');
+      INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date)
+      VALUES (42, 13, 'Topic', 'Author', 10, 'Text', now());
       INSERT INTO topics (topic_id, post_id) VALUES (13, 42);
     `);
     const { notificationRegressions } = await import('./notification-regressions.js');

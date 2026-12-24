@@ -61,10 +61,7 @@ function scrapePostFromBuffer(buffer) {
 
   if (author_uid && author_uid >= 999999999) return null;
 
-  const boards = [];
   const checked = false;
-  const notified = false;
-  const notified_to = [];
   const archive = true;
 
   const post = {
@@ -75,10 +72,7 @@ function scrapePostFromBuffer(buffer) {
     author_uid,
     content,
     date: sub(dateFixed, { hours: 2 }),
-    boards,
     checked,
-    notified,
-    notified_to,
     archive,
   };
 

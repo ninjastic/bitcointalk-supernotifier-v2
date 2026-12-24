@@ -19,8 +19,6 @@ function page(ids: number[], topicId = topic): ParsedPost {
     author: 'User',
     author_uid: 1,
     date: new Date(),
-    boards: [],
-    notified_to: [],
     edited: null,
   }));
   return {

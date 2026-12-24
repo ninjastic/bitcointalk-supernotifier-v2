@@ -43,6 +43,13 @@
       "when": 1798093783142,
       "tag": "0005_notification_dedupe_and_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798094937599,
+      "tag": "0006_drop_unused_post_columns",
+      "breakpoints": true
     }
   ]
 }

@@ -671,11 +671,8 @@ postsRouter.get(
 
       let sanitized: Record<string, unknown> | null = null;
       if (postHistory) {
-        const { boards, version, notified, notified_to, checked, ...rest } = postHistory;
-        void boards;
+        const { version, checked, ...rest } = postHistory;
         void version;
-        void notified;
-        void notified_to;
         void checked;
         sanitized = rest;
       }

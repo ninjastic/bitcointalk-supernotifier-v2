@@ -140,9 +140,29 @@ async function testMigration(postgres: string) {
         AND (
           (table_name = 'users' AND column_name IN ('enable_legacy_notifications', 'language'))
           OR (table_name = 'advanced_match_boards' AND column_name = 'name')
+          OR (table_name IN ('posts', 'posts_history') AND column_name IN ('boards', 'notified', 'notified_to'))
+          OR (table_name IN ('merits', 'modlog') AND column_name IN ('notified', 'notified_to'))
         )
     `);
     assert.equal(droppedCols.rowCount, 0);
+    const legacyIndexes = await pool.query<{ indexname: string }>(`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND indexname IN (
+          'IDX_6eac004702f2176fcddd7d4959',
+          'posts_updated_at_idx',
+          'posts_updated_at_idx2'
+        )
+    `);
+    assert.equal(legacyIndexes.rowCount, 0);
+    const postsCompositeIdx = await pool.query<{ indexname: string }>(`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND indexname = 'posts_updated_at_asc_post_id_asc'
+    `);
+    assert.equal(postsCompositeIdx.rowCount, 1);
     const legacyVersions = await pool.query<{ checked: boolean }>(
       'SELECT checked FROM posts_versions WHERE post_id = 1',
     );
@@ -166,11 +186,11 @@ async function testMigration(postgres: string) {
     );
 
     await pool.query(`
-      INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, boards, notified_to, updated_at)
-      VALUES (42, 13, 'Topic', 'Author', 10, 'Text', now(), '{}', '{12,13}', '2026-01-01 10:20:30.123456');
+      INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, updated_at)
+      VALUES (42, 13, 'Topic', 'Author', 10, 'Text', now(), '2026-01-01 10:20:30.123456');
       INSERT INTO topics (topic_id, post_id, updated_at) VALUES (13, 42, '2026-01-01 11:22:33.123456');
-      INSERT INTO merits (amount, sender, sender_uid, receiver, receiver_uid, date, post_id, topic_id, notified_to)
-      VALUES (5, 'Alice', 15, 'Author', 10, now(), 42, 13, '{14}');
+      INSERT INTO merits (amount, sender, sender_uid, receiver, receiver_uid, date, post_id, topic_id)
+      VALUES (5, 'Alice', 15, 'Author', 10, now(), 42, 13);
     `);
     run('src/apps/elastic-sync/main.ts', '--bootstrap', '--exitAfter');
     run('--aot', 'src/apps/elastic-sync/main.ts', '--bootstrap', '--exitAfter');
@@ -211,8 +231,8 @@ async function testMigration(postgres: string) {
         data: null,
       });
       await pool.query(`
-        INSERT INTO merits (amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id,notified_to)
-        SELECT 1,'Sender',n,'Author',10,now(),42,13,'{}' FROM generate_series(200,202) n;
+        INSERT INTO merits (amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id)
+        SELECT 1,'Sender',n,'Author',10,now(),42,13 FROM generate_series(200,202) n;
         UPDATE merits SET updated_at = now();
       `);
       const { SyncMeritsPipeline } =
@@ -227,8 +247,8 @@ async function testMigration(postgres: string) {
       await es.indices.refresh();
       assert.equal((await es.count({ index: 'merits', query: { term: { amount: 2 } } })).count, 4);
       await pool.query(`
-        INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,notified_to)
-        SELECT n,n,'Test topic','Fixture',98,'Test',now(),'{}','{}' FROM generate_series(91,93) n;
+        INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date)
+        SELECT n,n,'Test topic','Fixture',98,'Test',now() FROM generate_series(91,93) n;
         INSERT INTO topics(topic_id,post_id) SELECT n,n FROM generate_series(91,93) n;
       `);
       const { SyncPostsPipeline } =

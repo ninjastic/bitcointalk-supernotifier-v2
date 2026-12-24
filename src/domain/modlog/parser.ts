@@ -68,8 +68,6 @@ export function parseModLogElement(element: Element): NewModLog {
     topic_id: topicId,
     user_id: userId,
     title,
-    notified: false,
-    notified_to: [],
     checked: false,
   };
 }

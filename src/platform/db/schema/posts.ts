@@ -10,8 +10,6 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 
-import { bigintString } from './columns';
-
 export const boards = pgTable(
   'boards',
   {
@@ -43,12 +41,6 @@ export const posts = pgTable(
     author_uid: integer('author_uid').notNull(),
     content: varchar('content').notNull(),
     date: timestamp('date', { withTimezone: true }).notNull(),
-    boards: varchar('boards').array().notNull(),
-    notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to')
-      .array()
-      .default(sql`'{}'`)
-      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     archive: boolean('archive').default(false),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -67,7 +59,7 @@ export const posts = pgTable(
       .on(table.checked, table.archive)
       .where(sql`${table.checked} = false AND ${table.archive} = false`),
     index('posts_date_idx').on(table.date),
-    index('posts_updated_at_idx').on(table.updated_at),
+    index('posts_updated_at_asc_post_id_asc').on(table.updated_at, table.post_id),
   ],
 );
 
@@ -109,14 +101,8 @@ export const postsHistory = pgTable(
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
     title: varchar('title').notNull(),
     content: varchar('content').notNull(),
-    boards: varchar('boards').array().notNull(),
     date: timestamp('date', { withTimezone: true }).notNull(),
     version: integer('version').notNull(),
-    notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to')
-      .array()
-      .default(sql`'{}'`)
-      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     deleted: boolean('deleted').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -129,7 +115,6 @@ export const postsHistory = pgTable(
   (table) => [
     index('IDX_5f122e101c90fcb384de9f0bc3').on(table.checked),
     index('IDX_6d804a17f82643b617ded6df5f').on(table.post_id),
-    index('IDX_6eac004702f2176fcddd7d4959').on(table.notified_to),
     index('IDX_af72cd1092e4b420889d2ea48e').on(table.date),
   ],
 );

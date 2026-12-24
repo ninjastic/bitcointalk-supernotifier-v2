@@ -48,7 +48,6 @@ describe('post versions', () => {
         author_uid: 10,
         content: 'Body',
         date: new Date('2026-01-01T00:00:00.000Z'),
-        boards: [],
       }),
     ).toBeNull();
     expect(getPostSpy).not.toHaveBeenCalled();
@@ -71,7 +70,6 @@ describe('post versions', () => {
         author_uid: 10,
         content: 'Same body',
         date: new Date('2026-01-01T00:00:00.000Z'),
-        boards: [],
       }),
     ).toBeNull();
   });
@@ -94,7 +92,6 @@ describe('post versions', () => {
         author_uid: 10,
         content: '<div class="quoteheader">January 01, 2026, 10:00</div>Hello',
         date: new Date('2026-01-01T12:00:00.000Z'),
-        boards: [],
       }),
     ).toBeNull();
 
@@ -107,7 +104,6 @@ describe('post versions', () => {
         author_uid: 10,
         content: '<div class="quoteheader">January 01, 2026, 10:00</div>Hello',
         date: new Date('2026-01-01T12:00:00.000Z'),
-        boards: [],
       }),
     ).toEqual({
       post_id: 1,
@@ -124,7 +120,6 @@ describe('post versions', () => {
         author_uid: 10,
         content: '<div class="quoteheader">January 01, 2026, 10:00</div>Updated',
         date: new Date('2026-01-01T12:00:00.000Z'),
-        boards: [],
       }),
     ).toEqual({
       post_id: 1,

@@ -63,10 +63,7 @@ export async function scrapeLoyceArchivePost(postId: number): Promise<NewPost | 
     author_uid,
     content,
     date: dateFixedUtc,
-    boards: [],
     checked: false,
-    notified: false,
-    notified_to: [],
     archive: true,
   };
 

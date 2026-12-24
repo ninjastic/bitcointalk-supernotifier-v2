@@ -257,8 +257,6 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
           ...merit,
           sender,
           receiver,
-          notified: false,
-          notified_to: [],
           checked: false,
         };
       });

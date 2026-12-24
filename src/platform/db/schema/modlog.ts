@@ -10,8 +10,6 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 
-import { bigintString } from './columns';
-
 export const modlog = pgTable(
   'modlog',
   {
@@ -22,11 +20,6 @@ export const modlog = pgTable(
     topic_id: integer('topic_id'),
     user_id: integer('user_id').notNull(),
     title: varchar('title'),
-    notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to')
-      .array()
-      .default(sql`'{}'`)
-      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')

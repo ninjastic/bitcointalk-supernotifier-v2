@@ -10,7 +10,6 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 
-import { bigintString } from './columns';
 import { posts } from './posts';
 
 export const merits = pgTable(
@@ -29,11 +28,6 @@ export const merits = pgTable(
       .notNull()
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
     topic_id: integer('topic_id').notNull(),
-    notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to')
-      .array()
-      .default(sql`'{}'`)
-      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
