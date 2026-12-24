@@ -21,6 +21,7 @@
     "start:checker": "NODE_ENV=production bun --aot-program-file dist/apps/checker/main.aot",
     "start:sync": "NODE_ENV=production bun --aot-program-file dist/apps/elastic-sync/main.aot",
     "start:simplex": "NODE_ENV=production bun --aot-program-file dist/apps/simplex/main.aot",
+    "dev": "bun run --parallel dev:scraper dev:checker dev:telegram dev:admin",
     "dev:scraper": "NODE_ENV=development bun --watch --aot src/apps/scraper/main.ts | pino-pretty",
     "dev:server": "NODE_ENV=development bun --watch --aot src/apps/api/main.ts | pino-pretty",
     "dev:admin": "NODE_ENV=development bun --hot src/apps/admin/main.ts | pino-pretty",
