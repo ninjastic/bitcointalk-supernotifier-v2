@@ -90,7 +90,6 @@ async function startCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
         username: null,
         user_id: null,
         alternative_usernames: [],
-        language: 'en',
         is_group: true,
       });
       await ctx.reply('Group initiated!');

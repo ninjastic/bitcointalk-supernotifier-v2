@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   pgTable,
   timestamp,
@@ -20,7 +21,6 @@ export const users = pgTable(
     user_id: integer('user_id'),
     username: varchar('username'),
     alternative_usernames: varchar('alternative_usernames').array().notNull(),
-    language: varchar('language').default('en').notNull(),
     telegram_id: bigintString('telegram_id').notNull(),
     enable_mentions: boolean('enable_mentions').notNull(),
     enable_merits: boolean('enable_merits').notNull(),
@@ -35,7 +35,6 @@ export const users = pgTable(
     enable_auto_track_topics: boolean('enable_auto_track_topics').default(false).notNull(),
     enable_only_direct_mentions: boolean('enable_only_direct_mentions').default(false).notNull(),
     enable_ignore_nested_quotes: boolean('enable_ignore_nested_quotes').default(false).notNull(),
-    enable_legacy_notifications: boolean('enable_legacy_notifications').default(false).notNull(),
     enable_new_notifications: boolean('enable_new_notifications').default(false).notNull(),
     enable_topics: boolean('enable_topics').default(false).notNull(),
   },
@@ -75,5 +74,8 @@ export const notificationApiKeys = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
   },
-  (table) => [uniqueIndex('UQ_5f5285dad94e5c4bfd84c138eb0').on(table.api_key)],
+  (table) => [
+    uniqueIndex('UQ_5f5285dad94e5c4bfd84c138eb0').on(table.api_key),
+    index('notification_apikeys_telegram_id_idx').on(table.telegram_id),
+  ],
 );

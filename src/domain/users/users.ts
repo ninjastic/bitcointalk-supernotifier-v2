@@ -1,6 +1,6 @@
 import type { NewUser, User } from '##/platform/db/types';
 
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { users } from '##/platform/db/schema';
@@ -31,7 +31,6 @@ export interface CreateUserInput {
   user_id?: number | null;
   username?: string | null;
   alternative_usernames?: string[];
-  language?: string;
   telegram_id: string;
   enable_mentions: boolean;
   enable_merits: boolean;
@@ -39,7 +38,6 @@ export interface CreateUserInput {
   enable_auto_track_topics?: boolean;
   enable_only_direct_mentions?: boolean;
   enable_ignore_nested_quotes?: boolean;
-  enable_legacy_notifications?: boolean;
   enable_new_notifications?: boolean;
   blocked?: boolean;
   is_group?: boolean;
@@ -73,32 +71,13 @@ export async function findOneUser(conditions: FindOneUserConditions): Promise<Us
   return rows[0];
 }
 
-export async function findUserByUserId(userId: number): Promise<User | undefined> {
-  const rows = await db.select().from(users).where(eq(users.user_id, userId)).limit(1);
-  return rows[0];
-}
-
 export async function findUserByTelegramId(telegramId: string): Promise<User | undefined> {
   const rows = await db.select().from(users).where(eq(users.telegram_id, telegramId)).limit(1);
   return rows[0];
 }
 
-export async function findUsersByTelegramIds(telegramIds: string[]): Promise<User[]> {
-  if (!telegramIds.length) return [];
-  return db.select().from(users).where(inArray(users.telegram_id, telegramIds));
-}
-
-export async function getUsersForPostAlerts(): Promise<User[]> {
-  return db
-    .select()
-    .from(users)
-    .where(
-      and(
-        or(eq(users.enable_mentions, true), eq(users.enable_auto_track_topics, true)),
-        eq(users.blocked, false),
-        eq(users.is_group, false),
-      ),
-    );
+export async function findActiveUsers(): Promise<User[]> {
+  return db.select().from(users).where(eq(users.blocked, false));
 }
 
 export async function getUsersWithMerits(): Promise<User[]> {

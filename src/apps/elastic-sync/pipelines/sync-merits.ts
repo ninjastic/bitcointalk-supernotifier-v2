@@ -20,7 +20,6 @@ interface RawMerit {
   post_id: number;
   topic_id: number;
   updated_at: string;
-  notification_count: number;
   post_title: string;
   post_board_id: number | null;
 }
@@ -104,7 +103,6 @@ export class SyncMeritsPipeline {
             board_id: { type: 'integer' },
             date: { type: 'date' },
             updated_at: { type: 'date' },
-            notification_count: { type: 'integer' },
           },
         },
       });
@@ -152,7 +150,6 @@ export class SyncMeritsPipeline {
             board_id: merit.post_board_id,
             date: merit.date,
             updated_at: new Date(merit.updated_at).toISOString(),
-            notification_count: merit.notification_count,
           },
           doc_as_upsert: true,
         },
@@ -261,7 +258,6 @@ export class SyncMeritsPipeline {
         post_id: merits.post_id,
         topic_id: merits.topic_id,
         updated_at: sql<string>`${merits.updated_at}::text`,
-        notification_count: sql<number>`cardinality(${merits.notified_to})`,
         post_title: posts.title,
         post_board_id: posts.board_id,
       })

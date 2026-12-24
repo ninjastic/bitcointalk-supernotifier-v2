@@ -1,27 +1,15 @@
-import type { Address, NewAddress, NewPostAddress, Post, PostAddress } from '##/platform/db/types';
+import type { NewPostAddress, Post, PostAddress } from '##/platform/db/types';
 
 import validate from 'bitcoin-address-validation';
 import { load } from 'cheerio';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
-import { db, pool } from '##/platform/db/client';
-import { addresses, postsAddresses } from '##/platform/db/schema';
+import { db } from '##/platform/db/client';
+import { postsAddresses } from '##/platform/db/schema';
 import { validateTronAddress } from '##/platform/forum/utils';
 
 import { findPosts } from './posts';
-
-export interface FindAddressesConditions {
-  address?: string;
-}
-
-export interface FindAddressesByAuthorParams {
-  username: string;
-  limit: number;
-  last_address?: string;
-  last_created_at?: Date | string;
-  last_id?: string;
-}
 
 export interface FindPostAddressesConditions {
   address?: string;
@@ -29,73 +17,6 @@ export interface FindPostAddressesConditions {
   post_id?: number;
   limit?: number;
   order?: 'asc' | 'desc' | 'ASC' | 'DESC';
-}
-
-export async function saveAddress(data: NewAddress): Promise<Address> {
-  const [saved] = await db.insert(addresses).values(data).returning();
-  return saved;
-}
-
-export async function findOneAddress(address: string): Promise<Address | undefined> {
-  const rows = await db.select().from(addresses).where(eq(addresses.address, address)).limit(1);
-  return rows[0];
-}
-
-export async function findAddressesByPostId(postId: number): Promise<Address[]> {
-  return db
-    .select()
-    .from(addresses)
-    .where(sql`${addresses.posts_id} @> ${`{${postId}}`}::int4[]`);
-}
-
-export async function findLatestAddressPostId(): Promise<number | undefined> {
-  const result = await pool.query<{ post_id: number }>(
-    'SELECT unnest(posts_id) AS post_id FROM addresses ORDER BY post_id DESC LIMIT 1',
-  );
-  return result.rows[0]?.post_id;
-}
-
-export async function findAddresses(
-  conditions: FindAddressesConditions,
-  limit: number,
-): Promise<Address[]> {
-  const query = db.select().from(addresses);
-  if (conditions.address) {
-    return query.where(eq(addresses.address, conditions.address)).limit(1);
-  }
-  return query.orderBy(sql`random()`).limit(limit);
-}
-
-export async function findAuthorsByAddress(
-  address: string,
-): Promise<Array<{ author: string; author_uid: number; posts_id: number[] }>> {
-  const result = await pool.query<{ author: string; author_uid: number; posts_id: number[] }>(
-    'SELECT p.author, p.author_uid, array_agg(p.post_id) AS posts_id FROM addresses a LEFT JOIN posts p ON p.post_id = ANY(posts_id) WHERE address = $1 GROUP BY author, author_uid',
-    [address],
-  );
-  return result.rows;
-}
-
-export async function findAddressesByAuthor({
-  username,
-  limit,
-  last_address,
-  last_created_at,
-  last_id,
-}: FindAddressesByAuthorParams): Promise<Address[]> {
-  if (last_address && last_created_at && last_id) {
-    const result = await pool.query<Address>(
-      'SELECT * FROM addresses WHERE ARRAY[$1::varchar] && array_lowercase(authors) AND (address, created_at, id) > ($3, $4, $5) ORDER BY address, created_at, id DESC LIMIT $2 OFFSET 1',
-      [username, limit, last_address, last_created_at, last_id],
-    );
-    return result.rows;
-  }
-
-  const result = await pool.query<Address>(
-    'SELECT * FROM addresses WHERE ARRAY[$1::varchar] && array_lowercase(authors) ORDER BY address, created_at, id DESC LIMIT $2',
-    [username, limit],
-  );
-  return result.rows;
 }
 
 export async function findPostAddresses(

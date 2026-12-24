@@ -1,23 +1,22 @@
-import type {
-  AdvancedMatchWithRelations,
-  Post,
-  PostVersion,
-  TrackedTopic,
-  TrackedTopicUser,
-  User,
-} from '##/platform/db/types';
+import type { Post, PostVersion, TrackedTopic, TrackedTopicUser, User } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata, RecipeNames } from '##/platform/queues/types';
 
 import { sub } from 'date-fns';
-import { and, eq, gte, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull } from 'drizzle-orm';
 
 import {
-  findManyNotificationsByTelegramAndPostId,
+  findExistingNotificationKeys,
+  notificationDedupeKey,
   NotificationType,
 } from '##/domain/notifications/notifications';
+import { commitNotifications, type PendingNotification } from '##/domain/notifications/outbox';
+import { getBoardsByIdMap } from '##/domain/posts/boards';
 import { findLatestUncheckedPosts } from '##/domain/posts/posts';
 import { findPendingTopics } from '##/domain/posts/topics';
-import { getAdvancedMatches } from '##/domain/tracking/advanced-matches';
+import {
+  type CheckerAdvancedMatch,
+  getCheckerAdvancedMatches,
+} from '##/domain/tracking/advanced-matches';
 import { findIgnoredBoards } from '##/domain/tracking/ignored-boards';
 import { findIgnoredTopicsWithUsers } from '##/domain/tracking/ignored-topics';
 import { findAllTrackedBoards } from '##/domain/tracking/tracked-boards';
@@ -28,27 +27,25 @@ import {
 } from '##/domain/tracking/tracked-topics';
 import { findTrackedUsers } from '##/domain/tracking/tracked-users';
 import { findAllIgnoredUsersWithUsers } from '##/domain/users/ignored-users';
-import { findUsersByTelegramIds, getUsersForPostAlerts } from '##/domain/users/users';
+import { findActiveUsers } from '##/domain/users/users';
 import { db } from '##/platform/db/client';
 import { posts, postsVersions } from '##/platform/db/schema';
 import {
   createMentionRegex,
   createNotificationIgnoreIndex,
+  getCachedRegex,
   preparePostMentionContent,
 } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
-import { commitNotifications, type PendingNotification } from '##/domain/notifications/outbox';
 
 import { telegramAdvancedMatchesChecker } from './telegram/advanced-matches';
 import { telegramAutoTrackTopicsChecker } from './telegram/auto-track-topics';
 import { telegramMentionsChecker } from './telegram/mentions';
 import type {
+  CheckerContext,
   PreparedAdvancedMatch,
   PreparedCheckerPost,
-  PreparedTrackedBoardContext,
   PreparedTrackedPhrase,
-  PreparedTrackedTopicContext,
-  PreparedTrackedUserContext,
 } from './telegram/prepared-checker-data';
 import { telegramTrackedBoardTopicsChecker } from './telegram/tracked-board-topics';
 import { telegramTrackedPhrasesChecker } from './telegram/tracked-phrases';
@@ -92,14 +89,14 @@ function groupByNumberKey<T>(
 ): Map<number, T[]> {
   const grouped = new Map<number, T[]>();
 
-  items.forEach((item) => {
+  for (const item of items) {
     const key = keySelector(item);
-    if (key === null || key === undefined) return;
+    if (key === null || key === undefined) continue;
 
     const current = grouped.get(key) ?? [];
     current.push(item);
     grouped.set(key, current);
-  });
+  }
 
   return grouped;
 }
@@ -110,24 +107,16 @@ function groupByStringKey<T>(
 ): Map<string, T[]> {
   const grouped = new Map<string, T[]>();
 
-  items.forEach((item) => {
+  for (const item of items) {
     const key = keySelector(item)?.toLowerCase();
-    if (!key) return;
+    if (!key) continue;
 
     const current = grouped.get(key) ?? [];
     current.push(item);
     grouped.set(key, current);
-  });
+  }
 
   return grouped;
-}
-
-function chunkArray<T>(items: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let index = 0; index < items.length; index += size) {
-    chunks.push(items.slice(index, index + size));
-  }
-  return chunks;
 }
 
 async function fetchCandidateData() {
@@ -140,11 +129,13 @@ async function fetchCandidateData() {
       .innerJoin(posts, eq(postsVersions.post_id, posts.post_id))
       .where(
         and(
+          eq(postsVersions.checked, false),
           isNotNull(postsVersions.new_content),
           eq(postsVersions.deleted, false),
-          gte(posts.date, sub(new Date(), { hours: 3 })),
         ),
-      ),
+      )
+      .orderBy(asc(postsVersions.id))
+      .limit(500),
   ]);
 
   const versions: PostVersionWithPost[] = versionRows.map((row) => ({
@@ -158,6 +149,7 @@ async function fetchCandidateData() {
 async function fetchSupportData() {
   const [
     usersList,
+    boardsById,
     trackedBoardsList,
     trackedUsersList,
     trackedPhrasesList,
@@ -168,11 +160,12 @@ async function fetchSupportData() {
     ignoredBoardsList,
     trackedTopicUsersFilters,
   ] = await Promise.all([
-    getUsersForPostAlerts(),
+    findActiveUsers(),
+    getBoardsByIdMap(),
     findAllTrackedBoards(),
     findTrackedUsers(),
     getTrackedPhrases(),
-    getAdvancedMatches(),
+    getCheckerAdvancedMatches(),
     findTrackedTopicsWithUsers(),
     findAllIgnoredUsersWithUsers(),
     findIgnoredTopicsWithUsers(),
@@ -180,13 +173,9 @@ async function fetchSupportData() {
     findTrackedTopicUsers({}),
   ]);
 
-  const trackedTopicTelegramIds = Array.from(
-    new Set(trackedTopicsList.flatMap((topic) => topic.tracking)),
-  );
-  const trackedTopicUsers = await findUsersByTelegramIds(trackedTopicTelegramIds);
-
   return {
     users: usersList,
+    boardsById,
     trackedBoards: trackedBoardsList,
     trackedUsers: trackedUsersList,
     trackedPhrases: trackedPhrasesList,
@@ -195,7 +184,6 @@ async function fetchSupportData() {
     ignoredUsers: ignoredUsersList,
     ignoredTopics: ignoredTopicsList,
     ignoredBoards: ignoredBoardsList,
-    trackedTopicUsers,
     trackedTopicUsersFilters,
   };
 }
@@ -204,32 +192,37 @@ function preparePosts(postsList: Post[]): PreparedCheckerPost[] {
   return postsList.map((post) => ({
     post,
     preparedMentionContent: preparePostMentionContent(post.content),
+    contentLower: post.content.toLowerCase(),
   }));
 }
 
 function preparePostVersions(versions: PostVersionWithPost[]): PreparedCheckerPost[] {
   return versions
-    .filter((postVersion) => postVersion.new_content)
-    .map((postVersion) => ({
-      post: {
-        ...postVersion.post,
-        content: postVersion.new_content!,
-        title: postVersion.new_title ?? postVersion.post.title,
-      },
-      preparedMentionContent: preparePostMentionContent(postVersion.new_content!),
-    }));
+    .filter((postVersion) => postVersion.new_content && !postVersion.post.archive)
+    .map((postVersion) => {
+      const content = postVersion.new_content!;
+      return {
+        post: {
+          ...postVersion.post,
+          content,
+          title: postVersion.new_title ?? postVersion.post.title,
+        },
+        preparedMentionContent: preparePostMentionContent(content),
+        contentLower: content.toLowerCase(),
+      };
+    });
 }
 
 function prepareAdvancedMatches(
-  advancedMatchesList: AdvancedMatchWithRelations[],
+  advancedMatchesList: CheckerAdvancedMatch[],
 ): PreparedAdvancedMatch[] {
   return advancedMatchesList.flatMap((advancedMatch) => {
     if (
       !advancedMatch.title_regex &&
       !advancedMatch.content_regex &&
-      !advancedMatch.authors?.length &&
-      !advancedMatch.boards?.length &&
-      !advancedMatch.topics?.length
+      !advancedMatch.authors.length &&
+      !advancedMatch.boards.length &&
+      !advancedMatch.topics.length
     ) {
       return [];
     }
@@ -239,10 +232,19 @@ function prepareAdvancedMatches(
         {
           advancedMatch,
           titleExpression: advancedMatch.title_regex
-            ? new RegExp(advancedMatch.title_regex, 'i')
+            ? getCachedRegex(advancedMatch.title_regex, 'i')
             : null,
           contentExpression: advancedMatch.content_regex
-            ? new RegExp(advancedMatch.content_regex, 'i')
+            ? getCachedRegex(advancedMatch.content_regex, 'i')
+            : null,
+          authorsLower: advancedMatch.authors.length
+            ? new Set(advancedMatch.authors.map((a) => a.author.toLowerCase()))
+            : null,
+          boardIds: advancedMatch.boards.length
+            ? new Set(advancedMatch.boards.map((b) => b.board_id))
+            : null,
+          topicIds: advancedMatch.topics.length
+            ? new Set(advancedMatch.topics.map((t) => t.topic_id))
             : null,
         },
       ];
@@ -282,38 +284,6 @@ function selectPreferredCandidate(
     : currentCandidate;
 }
 
-async function findExistingUserPostNotificationKeys(
-  candidates: QueuedNotificationCandidate[],
-): Promise<Set<string>> {
-  const notificationConditions = new Map<string, { telegram_id: string; post_id: number }>();
-
-  candidates.forEach((candidate) => {
-    const { post, user } = getResultMetadata(candidate.result);
-    if (!post || !user?.telegram_id) return;
-
-    notificationConditions.set(candidate.notificationKey, {
-      telegram_id: user.telegram_id,
-      post_id: post.post_id,
-    });
-  });
-
-  const existingKeys = new Set<string>();
-  const conditionChunks = chunkArray(Array.from(notificationConditions.values()), 100);
-
-  for (const conditionChunk of conditionChunks) {
-    const existingNotifications = await findManyNotificationsByTelegramAndPostId(conditionChunk);
-
-    existingNotifications.forEach((notification) => {
-      const metadata = notification.metadata as { post_id?: number };
-      if (!metadata.post_id || notification.type === NotificationType.MERIT) return;
-
-      existingKeys.add(`post-${notification.telegram_id}-${metadata.post_id}`);
-    });
-  }
-
-  return existingKeys;
-}
-
 async function processResults(results: ProcessorResultWithJob[]): Promise<PendingNotification[]> {
   const candidatesByUserPostKey = new Map<string, QueuedNotificationCandidate>();
 
@@ -321,7 +291,7 @@ async function processResults(results: ProcessorResultWithJob[]): Promise<Pendin
     const { post, user } = getResultMetadata(item.result);
     if (!post || !user?.telegram_id) continue;
 
-    const notificationKey = `post-${user.telegram_id}-${post.post_id}`;
+    const notificationKey = notificationDedupeKey.post(user.telegram_id, post.post_id);
     const candidate = { ...item, notificationKey };
 
     candidatesByUserPostKey.set(
@@ -331,7 +301,9 @@ async function processResults(results: ProcessorResultWithJob[]): Promise<Pendin
   }
 
   const candidates = Array.from(candidatesByUserPostKey.values());
-  const existing = await findExistingUserPostNotificationKeys(candidates);
+  const existing = await findExistingNotificationKeys(
+    candidates.map((candidate) => candidate.notificationKey),
+  );
   return candidates
     .filter((candidate) => !existing.has(candidate.notificationKey))
     .map((candidate) => ({
@@ -362,6 +334,7 @@ export async function checkPosts(): Promise<void> {
 
     const {
       users: usersList,
+      boardsById,
       trackedBoards: trackedBoardsList,
       trackedUsers: trackedUsersList,
       trackedPhrases: trackedPhrasesList,
@@ -370,7 +343,6 @@ export async function checkPosts(): Promise<void> {
       ignoredUsers: ignoredUsersList,
       ignoredTopics: ignoredTopicsList,
       ignoredBoards: ignoredBoardsList,
-      trackedTopicUsers,
       trackedTopicUsersFilters,
     } = await fetchSupportData();
 
@@ -389,6 +361,7 @@ export async function checkPosts(): Promise<void> {
     const preparedTrackedPhrases: PreparedTrackedPhrase[] = trackedPhrasesList.map(
       (trackedPhrase) => ({
         trackedPhrase,
+        phraseLower: trackedPhrase.phrase.toLowerCase(),
         expression: createMentionRegex(trackedPhrase.phrase),
       }),
     );
@@ -399,110 +372,115 @@ export async function checkPosts(): Promise<void> {
     const topicAdvancedMatches = preparedAdvancedMatches.filter(
       (prepared) => prepared.advancedMatch.only_topics,
     );
-    const trackedUserContext: PreparedTrackedUserContext = {
-      trackedUsersByUsername: groupByStringKey(
-        trackedUsersList,
-        (trackedUser) => trackedUser.username,
+
+    const context: CheckerContext = {
+      usersByTelegramId: new Map<string, User>(usersList.map((user) => [user.telegram_id, user])),
+      mentionUsers: usersList.filter(
+        (user) => !user.is_group && user.enable_mentions && Boolean(user.username),
       ),
-    };
-    const trackedBoardContext: PreparedTrackedBoardContext = {
-      trackedBoardsByBoardId: groupByNumberKey(
-        trackedBoardsList,
-        (trackedBoard) => trackedBoard.board_id,
+      autoTrackUsersByUid: groupByNumberKey(
+        usersList.filter(
+          (user) => !user.is_group && user.enable_auto_track_topics && user.user_id !== null,
+        ),
+        (user) => user.user_id,
       ),
-      ignoredIndex: createNotificationIgnoreIndex(ignoredUsersList, [], []),
-    };
-    const trackedTopicContext: PreparedTrackedTopicContext = {
+      boardsById,
+      ignoreIndex: createNotificationIgnoreIndex(
+        ignoredUsersList,
+        ignoredTopicsList,
+        ignoredBoardsList,
+      ),
       trackedTopicsByTopicId: new Map<number, TrackedTopic>(
         trackedTopicsList.map((trackedTopic) => [trackedTopic.topic_id, trackedTopic]),
-      ),
-      usersByTelegramId: new Map<string, User>(
-        trackedTopicUsers.map((user) => [user.telegram_id, user]),
       ),
       trackedTopicUsersByKey: groupByStringKey<TrackedTopicUser>(
         trackedTopicUsersFilters,
         (trackedTopicUser) =>
           `${trackedTopicUser.telegram_id}:${trackedTopicUser.tracked_topic_id}`,
       ),
-      ignoredIndex: createNotificationIgnoreIndex(ignoredUsersList, [], []),
+      trackedUsersByUsername: groupByStringKey(
+        trackedUsersList,
+        (trackedUser) => trackedUser.username,
+      ),
+      trackedBoardsByBoardId: groupByNumberKey(
+        trackedBoardsList,
+        (trackedBoard) => trackedBoard.board_id,
+      ),
     };
 
     const processorResults: ProcessorResultWithJob[] = [];
 
-    const runProcessor = async (jobName: RecipeNames, runner: () => Promise<ProcessorResult[]>) => {
-      try {
-        const res = await runner();
-        processorResults.push(...res.map((result) => ({ result, jobName })));
-      } catch (error) {
-        logger.error({ error, jobName }, `${jobName} errored`);
-        throw error;
+    const pushResults = (jobName: RecipeNames, res: ProcessorResult[]) => {
+      for (const result of res) {
+        processorResults.push({ result, jobName });
       }
     };
 
-    await runProcessor('sendMentionNotification', () =>
+    pushResults(
+      'sendMentionNotification',
       telegramMentionsChecker({
         posts: preparedPosts,
         postsVersions: preparedPostVersions,
-        users: usersList.filter((user) => user.enable_mentions),
-        ignoredUsers: ignoredUsersList,
-        ignoredTopics: ignoredTopicsList,
-        ignoredBoards: ignoredBoardsList,
+        context,
       }),
     );
 
-    await runProcessor('sendPhraseTrackingNotification', () =>
+    pushResults(
+      'sendPhraseTrackingNotification',
       telegramTrackedPhrasesChecker({
-        posts: recentPosts,
+        posts: preparedPosts,
         trackedPhrases: preparedTrackedPhrases,
-        ignoredUsers: ignoredUsersList,
-        ignoredTopics: ignoredTopicsList,
-        ignoredBoards: ignoredBoardsList,
+        context,
       }),
     );
 
-    await runProcessor('sendAdvancedMatchNotification', () =>
+    pushResults(
+      'sendAdvancedMatchNotification',
       telegramAdvancedMatchesChecker({
         posts: recentPosts,
         advancedMatches: regularAdvancedMatches,
-        ignoredUsers: ignoredUsersList,
-        ignoredTopics: ignoredTopicsList,
-        ignoredBoards: ignoredBoardsList,
+        context,
       }),
     );
 
-    await runProcessor('sendAdvancedMatchNotification', () =>
+    pushResults(
+      'sendAdvancedMatchNotification',
       telegramAdvancedMatchesChecker({
         posts: uncheckedTopics.map((topic) => topic.post),
         advancedMatches: topicAdvancedMatches,
-        ignoredUsers: ignoredUsersList,
-        ignoredTopics: ignoredTopicsList,
-        ignoredBoards: ignoredBoardsList,
+        context,
       }),
     );
 
-    await runProcessor('sendTopicTrackingNotification', () =>
-      telegramTrackedTopicsChecker({ posts: recentPosts, context: trackedTopicContext }),
+    pushResults(
+      'sendTopicTrackingNotification',
+      telegramTrackedTopicsChecker({ posts: recentPosts, context }),
     );
 
-    await runProcessor('sendTrackedUserNotification', () =>
-      telegramTrackedUsersChecker({ posts: recentPosts, context: trackedUserContext }),
+    pushResults(
+      'sendTrackedUserNotification',
+      telegramTrackedUsersChecker({ posts: recentPosts, context }),
     );
 
-    await runProcessor('sendTrackedBoardNotification', () =>
-      telegramTrackedBoardTopicsChecker({ topics: uncheckedTopics, context: trackedBoardContext }),
+    pushResults(
+      'sendTrackedBoardNotification',
+      await telegramTrackedBoardTopicsChecker({ topics: uncheckedTopics, context }),
     );
 
-    await runProcessor('sendTrackedUserNotification', () =>
-      telegramTrackedUserTopicsChecker({ topics: uncheckedTopics, context: trackedUserContext }),
+    pushResults(
+      'sendTrackedUserNotification',
+      telegramTrackedUserTopicsChecker({ topics: uncheckedTopics, context }),
     );
 
-    await runProcessor('sendAutoTrackTopicRequestNotification', () =>
-      telegramAutoTrackTopicsChecker({ topics: uncheckedTopics, users: usersList }),
+    pushResults(
+      'sendAutoTrackTopicRequestNotification',
+      telegramAutoTrackTopicsChecker({ topics: uncheckedTopics, context }),
     );
 
     await commitNotifications(await processResults(processorResults), {
       postIds: recentPosts.map((post) => post.post_id),
       topicIds: pendingTopics.map((topic) => topic.topic_id),
+      versionIds: versions.map((version) => version.id),
     });
 
     logger.debug('checkPosts completed successfully');

@@ -4,6 +4,7 @@ import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 
 import {
+  CHECKER_ADVANCED_MATCHES_CACHE,
   createAdvancedMatch,
   findAdvancedMatchById,
   removeAdvancedMatch,
@@ -22,7 +23,7 @@ function makeFullMatch(id = 'am-1', telegramId = '42') {
     updated_at: new Date(),
     user: null,
     authors: [{ id: 'a1', advanced_match_id: id, author: 'satoshi' }],
-    boards: [{ id: 'b1', advanced_match_id: id, board_id: 1, name: null, board: null }],
+    boards: [{ id: 'b1', advanced_match_id: id, board_id: 1, board: null }],
     topics: [{ id: 't1', advanced_match_id: id, topic_id: 10, topic: null }],
   };
 }
@@ -68,7 +69,7 @@ describe('advanced-matches domain', () => {
     expect(insertedValues[1]).toEqual([{ advanced_match_id: 'am-1', author: 'satoshi' }]);
     expect(insertedValues[2]).toEqual([{ advanced_match_id: 'am-1', board_id: 1 }]);
     expect(insertedValues[3]).toEqual([{ advanced_match_id: 'am-1', topic_id: 10 }]);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches');
+    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
   });
 
@@ -123,7 +124,7 @@ describe('advanced-matches domain', () => {
     expect(tx.update).toHaveBeenCalledTimes(1);
     expect(deletedCount.count).toBe(2);
     expect(insertedCount.count).toBe(1);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches');
+    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:id:am-1');
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
   });
@@ -176,7 +177,7 @@ describe('advanced-matches domain', () => {
     const removed = await removeAdvancedMatch('am-1', '42');
     expect(removed.id).toBe('am-1');
     expect(whereMock).toHaveBeenCalledTimes(1);
-    expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches');
+    expect(invalidateSpy).toHaveBeenCalledWith(CHECKER_ADVANCED_MATCHES_CACHE);
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:id:am-1');
     expect(invalidateSpy).toHaveBeenCalledWith('advancedMatches:42');
   });

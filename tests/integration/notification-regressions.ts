@@ -28,13 +28,22 @@ import {
   TELEGRAM_QUEUE_NAME,
 } from '##/platform/queues/telegram';
 import { checkPosts } from '##/domain/posts/checkers/checker';
-import { findOnePostByPostId, setPostNotified } from '##/domain/posts/posts';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
+import { findOnePostByPostId } from '##/domain/posts/posts';
+import { savePostVersion } from '##/domain/posts/versions';
+import { createAdvancedMatch } from '##/domain/tracking/advanced-matches';
 import { scrapePostVersion } from '##/domain/posts/scraper/post-scraper';
 import {
   addTrackedTopic,
+  createTrackedTopicUser,
   ensureTrackedTopic,
-  removeTrackedTopic,
   findTrackedTopicByTopicId,
+  findTrackedTopicUsers,
+  removeTrackedTopic,
 } from '##/domain/tracking/tracked-topics';
 import {
   addIgnoredUser,
@@ -145,6 +154,20 @@ async function concurrentTracking() {
     batch.item.map((row) => row.board_id),
     [12345],
   );
+  const topicAuthors = await Promise.allSettled(
+    [' Alice ', 'alice'].map((username) =>
+      createTrackedTopicUser({ telegram_id, topic_id: 13, username }),
+    ),
+  );
+  assert.equal(topicAuthors.filter((r) => r.status === 'fulfilled').length, 1);
+  const rejectedAuthor = topicAuthors.find((r) => r.status === 'rejected');
+  assert.match(
+    String(rejectedAuthor?.reason),
+    /User already exists in the specified tracked topic/,
+  );
+  const savedTopicAuthors = await findTrackedTopicUsers({ telegram_id, tracked_topic_id: 13 });
+  assert.equal(savedTopicAuthors.length, 1);
+  assert.ok(['Alice', 'alice'].includes(savedTopicAuthors[0].username));
 }
 
 async function subscriptions() {
@@ -170,8 +193,24 @@ async function subscriptions() {
     await Promise.all(ids.map((id) => addIgnoredUser('Muted', id)));
     await Promise.all(ids.slice(0, 3).map((id) => removeIgnoredUser('Muted', id)));
     assert.deepEqual((await findIgnoredUserByUsername('Muted'))!.ignoring.toSorted(), ids.slice(3));
-    await Promise.all([...ids, ids[0]].map((id) => setPostNotified(42, id)));
-    assert.deepEqual((await findOnePostByPostId(42))!.notified_to.toSorted(), ['12', '13', ...ids]);
+    await pool.query(
+      `INSERT INTO users(telegram_id, alternative_usernames, enable_mentions, enable_merits)
+       SELECT unnest($1::bigint[]), '{}', false, false`,
+      [ids],
+    );
+    const created = await Promise.all(
+      [...ids, ids[0]].map((id) =>
+        createNotification({
+          dedupe_key: notificationDedupeKey.post(id, 42),
+          type: NotificationType.POST_MENTION,
+          telegram_id: id,
+          metadata: { post_id: 42, history: false },
+        }),
+      ),
+    );
+    assert.equal(new Set(created.map((row) => row.id)).size, ids.length);
+    await pool.query('DELETE FROM notifications');
+    await pool.query('DELETE FROM users WHERE telegram_id = ANY($1::bigint[])', [ids]);
   } finally {
     await worker.close();
   }
@@ -240,7 +279,15 @@ async function checkRecipients() {
   await cache.save('805:minTrackedBoardAuthorPostCount', 3);
   await checkPosts();
   assert.equal((await findOnePostByPostId(2002)).checked, true);
-  await setPostNotified(2002, '999');
+  await pool.query(
+    "INSERT INTO users(telegram_id, alternative_usernames, enable_mentions, enable_merits) VALUES (999, '{}', false, false)",
+  );
+  await createNotification({
+    dedupe_key: notificationDedupeKey.post('999', 2002),
+    type: NotificationType.TRACKED_TOPIC,
+    telegram_id: '999',
+    metadata: { post_id: 2002 },
+  });
   await pool.query('INSERT INTO topics(topic_id,post_id) VALUES (21,2002)');
   await checkPosts();
   await checkMerits();
@@ -307,6 +354,75 @@ async function checkRecipients() {
   );
   await dispatchNotifications();
   await queue.drain();
+
+  // Verify posts_versions are checked once without bumping updated_at.
+  const versionStamp = '2026-01-01T12:00:00.000Z';
+  const versionRow = await savePostVersion({
+    post_id: 2001,
+    new_content: 'Edited mention for @Listener',
+    updated_at: new Date(versionStamp),
+  });
+  const [beforeVersion] = await pool
+    .query<{ updated_at: string }>(
+      'SELECT updated_at::text AS updated_at FROM posts_versions WHERE id = $1',
+      [versionRow.id],
+    )
+    .then((res) => res.rows);
+  await checkPosts();
+  const [checkedVersion] = await pool
+    .query<{ checked: boolean; updated_at: string }>(
+      'SELECT checked, updated_at::text AS updated_at FROM posts_versions WHERE id = $1',
+      [versionRow.id],
+    )
+    .then((res) => res.rows);
+  assert.equal(checkedVersion.checked, true);
+  assert.equal(checkedVersion.updated_at, beforeVersion.updated_at);
+  const versionJobs = (await db.query.telegramOutbox.findMany()).map((row) => row.job_id);
+  assert.ok(versionJobs.includes('post-701-2001'));
+  await dispatchNotifications();
+  await queue.drain();
+  await checkPosts();
+  assert.equal((await db.query.telegramOutbox.findMany()).length, 0);
+
+  // Verify unblocking a user immediately enables cached phrase and advanced match rules.
+  await pool.query(`
+    INSERT INTO users(telegram_id, username, alternative_usernames, enable_mentions, enable_merits, blocked)
+    VALUES (950, 'BlockedReader', '{}', false, false, true);
+  `);
+  await createTrackedPhrase({ telegram_id: '950', phrase: 'unblocktoken' });
+  await createAdvancedMatch({
+    telegram_id: '950',
+    name: 'Unblock Rule',
+    content_regex: 'unblockadv',
+  });
+  // Warm caches while user 950 is blocked.
+  await pool.query(`
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id)
+    VALUES (3200,34,'Blocked','Other',708,'unblocktoken',now(),'{}',1),
+           (3201,35,'Blocked2','Other',708,'unblockadv',now(),'{}',1);
+  `);
+  await checkPosts();
+  assert.equal(
+    (await db.query.telegramOutbox.findMany()).filter((row) =>
+      String(row.job_id).startsWith('post-950-'),
+    ).length,
+    0,
+  );
+  await pool.query('UPDATE users SET blocked = false WHERE telegram_id = 950');
+  await pool.query(`
+    INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,board_id)
+    VALUES (3202,36,'Unblocked','Other',708,'unblocktoken',now(),'{}',1),
+           (3203,37,'Unblocked2','Other',708,'unblockadv',now(),'{}',1);
+  `);
+  await checkPosts();
+  const unblockedJobs = (await db.query.telegramOutbox.findMany())
+    .map((row) => String(row.job_id))
+    .filter((id) => id.startsWith('post-950-'))
+    .toSorted();
+  assert.deepEqual(unblockedJobs, ['post-950-3202', 'post-950-3203']);
+  await dispatchNotifications();
+  await queue.drain();
+  await pool.query('DELETE FROM notifications');
 }
 
 async function delivery() {
@@ -345,12 +461,22 @@ async function delivery() {
       if (job.data.telegram_id === '803') {
         // Force the bookkeeping write to fail after the first accepted send.
         tries++;
-        await sendTrackedTopicNotification({
-          job,
-          bot,
-          telegramId: '803',
-          post: { ...post, post_id: tries === 1 ? 999999 : post.post_id },
-        });
+        const originalInsert = db.insert.bind(db);
+        if (tries === 1) {
+          db.insert = (() => {
+            throw new Error('Temporary bookkeeping failure');
+          }) as typeof db.insert;
+        }
+        try {
+          await sendTrackedTopicNotification({
+            job,
+            bot,
+            telegramId: '803',
+            post,
+          });
+        } finally {
+          db.insert = originalInsert;
+        }
         if (tries === 2) throw new Error('Lost acknowledgement after database commit');
         return;
       }
@@ -380,7 +506,8 @@ async function delivery() {
     assert.deepEqual([...attempts.values()], [2, 2, 1, 1, 1]);
     assert.equal(tries, 3);
     assert.equal((await db.query.notifications.findMany()).length, 1);
-    assert.ok((await findOnePostByPostId(2001)).notified_to.includes('803'));
+    const savedNotifications = await db.query.notifications.findMany();
+    assert.equal(savedNotifications[0].dedupe_key, 'post-803-2001');
     assert.equal((await findUserByTelegramId('804')).blocked, true);
   } finally {
     await Promise.all([worker.close(), events.close()]);

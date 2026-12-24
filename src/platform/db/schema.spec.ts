@@ -6,18 +6,8 @@ import { getDatabaseConfig } from './client';
 import * as schema from './schema';
 
 const EXPECTED_TABLES: Record<string, string[]> = {
-  addresses: [
-    'id',
-    'coin',
-    'address',
-    'posts_id',
-    'created_at',
-    'updated_at',
-    'authors',
-    'authors_uid',
-  ],
   advanced_match_authors: ['id', 'advanced_match_id', 'author'],
-  advanced_match_boards: ['id', 'advanced_match_id', 'board_id', 'name'],
+  advanced_match_boards: ['id', 'advanced_match_id', 'board_id'],
   advanced_match_topics: ['id', 'advanced_match_id', 'topic_id'],
   advanced_matches: [
     'id',
@@ -64,7 +54,15 @@ const EXPECTED_TABLES: Record<string, string[]> = {
   ],
   modlog_scrape_state: ['id', 'fingerprints', 'updated_at'],
   notification_apikeys: ['id', 'api_key', 'telegram_id', 'created_at', 'updated_at'],
-  notifications: ['id', 'telegram_id', 'type', 'metadata', 'created_at', 'updated_at'],
+  notifications: [
+    'id',
+    'telegram_id',
+    'type',
+    'dedupe_key',
+    'metadata',
+    'created_at',
+    'updated_at',
+  ],
   posts: [
     'id',
     'post_id',
@@ -108,6 +106,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'new_content',
     'edit_date',
     'deleted',
+    'checked',
     'created_at',
     'updated_at',
   ],
@@ -132,7 +131,6 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'user_id',
     'username',
     'alternative_usernames',
-    'language',
     'telegram_id',
     'enable_mentions',
     'enable_merits',
@@ -144,16 +142,15 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'enable_auto_track_topics',
     'enable_only_direct_mentions',
     'enable_ignore_nested_quotes',
-    'enable_legacy_notifications',
     'enable_new_notifications',
     'enable_topics',
   ],
 };
 
 describe('Drizzle schema', () => {
-  test('defines all 29 managed tables with exact column names', () => {
+  test('defines all 28 managed tables with exact column names', () => {
     const tables = Object.values(schema).filter((value) => is(value, PgTable));
-    expect(tables).toHaveLength(29);
+    expect(tables).toHaveLength(28);
 
     const byName = new Map<string, (typeof tables)[number]>(
       tables.map((table) => [getTableName(table), table]),

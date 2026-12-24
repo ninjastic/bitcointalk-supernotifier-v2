@@ -3,8 +3,11 @@ import type { AdvancedMatchWithRelations, Post } from '##/platform/db/types';
 
 import { buildAdvancedMatchNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
-import { setPostNotified } from '##/domain/posts/posts';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
@@ -43,9 +46,9 @@ export async function sendAdvancedMatchNotification({
     },
     'Advanced Match notification was sent',
   );
-  await setPostNotified(post.post_id, telegramId);
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.post(telegramId, post.post_id),
     type: NotificationType.ADVANCED_MATCH,
     telegram_id: telegramId,
     metadata: {

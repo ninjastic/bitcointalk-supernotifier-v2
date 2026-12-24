@@ -23,7 +23,10 @@ export const modlog = pgTable(
     user_id: integer('user_id').notNull(),
     title: varchar('title'),
     notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to').array().notNull(),
+    notified_to: bigintString('notified_to')
+      .array()
+      .default(sql`'{}'`)
+      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
@@ -39,6 +42,7 @@ export const modlog = pgTable(
       table.created_at.desc(),
     ),
     index('modlog_type_user_id_idx').on(table.type, table.user_id),
+    index('modlog_updated_at_id_idx').on(table.updated_at, table.id),
   ],
 );
 

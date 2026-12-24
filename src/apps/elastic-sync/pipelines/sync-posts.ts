@@ -40,7 +40,6 @@ interface PostSyncRow {
   date: Date;
   board_id: number | null;
   updated_at: string;
-  notification_count: number;
 }
 
 export class SyncPostsPipeline {
@@ -211,7 +210,6 @@ export class SyncPostsPipeline {
             },
             is_topic_starter: { type: 'boolean' },
             updated_at: { type: 'date' },
-            notification_count: { type: 'integer' },
           },
         },
       });
@@ -374,7 +372,6 @@ export class SyncPostsPipeline {
           urls,
           image_urls,
           updated_at: new Date(post.updated_at).toISOString(),
-          notification_count: post.notification_count,
         },
         doc_as_upsert: true,
       };
@@ -427,7 +424,6 @@ export class SyncPostsPipeline {
         date: posts.date,
         board_id: posts.board_id,
         updated_at: sql<string>`${posts.updated_at}::text`,
-        notification_count: sql<number>`cardinality(${posts.notified_to})`,
       })
       .from(posts)
       .where(condition)

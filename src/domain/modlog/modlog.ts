@@ -1,8 +1,7 @@
-import { appendRecipient } from '##/platform/db/recipients';
 import type { ModLog, NewModLog } from '##/platform/db/types';
 
 import { sub } from 'date-fns';
-import { and, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { modlog } from '##/platform/db/schema';
@@ -63,17 +62,8 @@ export async function findUncheckedModLogs(
 }
 
 export async function setModLogChecked(target: ModLog): Promise<void> {
-  await db.update(modlog).set({ checked: true }).where(eq(modlog.id, target.id));
-}
-
-export async function setModLogNotified(id: string, telegramId: string): Promise<void> {
-  const [updated] = await db
+  await db
     .update(modlog)
-    .set({
-      notified: true,
-      notified_to: appendRecipient(modlog.notified_to, telegramId),
-    })
-    .where(eq(modlog.id, id))
-    .returning({ id: modlog.id });
-  if (!updated) throw new Error('modlog record missing');
+    .set({ checked: true, updated_at: sql`${modlog.updated_at}` })
+    .where(eq(modlog.id, target.id));
 }

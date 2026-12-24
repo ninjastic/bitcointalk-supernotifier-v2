@@ -42,23 +42,8 @@ export async function updateTrackedUserOnlyTopics(
   return updated;
 }
 
-export async function findTrackedUsers(
-  where?: Partial<TrackedUserInput>,
-): Promise<TrackedUserWithUser[]> {
-  const predicates = [];
-  if (where?.telegram_id !== undefined) {
-    predicates.push(eq(trackedUsers.telegram_id, where.telegram_id));
-  }
-  if (where?.username !== undefined) predicates.push(eq(trackedUsers.username, where.username));
-  if (where?.only_topics !== undefined) {
-    predicates.push(eq(trackedUsers.only_topics, where.only_topics));
-  }
-
-  const rows = await db.query.trackedUsers.findMany({
-    where: predicates.length ? and(...predicates) : undefined,
-    with: { user: true },
-  });
-  return rows as TrackedUserWithUser[];
+export async function findTrackedUsers(): Promise<TrackedUser[]> {
+  return db.select().from(trackedUsers);
 }
 
 export async function findOneTrackedUser(

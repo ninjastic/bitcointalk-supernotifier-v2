@@ -200,24 +200,19 @@ export async function createTrackedTopicUser({
   telegram_id: string;
   topic_id: number;
 }): Promise<TrackedTopicUser> {
-  const existing = await findTrackedTopicUsers({
-    telegram_id,
-    tracked_topic_id: topic_id,
-    username,
-  });
-
-  if (existing.length > 0) {
-    throw new Error('User already exists in the specified tracked topic');
-  }
-
   const [created] = await db
     .insert(trackedTopicsUsers)
     .values({
       telegram_id,
       tracked_topic_id: topic_id,
-      username,
+      username: username.trim(),
     })
+    .onConflictDoNothing()
     .returning();
+
+  if (!created) {
+    throw new Error('User already exists in the specified tracked topic');
+  }
 
   await cache.invalidateByPrefix(`trackedTopics:${telegram_id}:*`);
   return created;

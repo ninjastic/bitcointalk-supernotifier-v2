@@ -3,8 +3,11 @@ import type { Merit, Post } from '##/platform/db/types';
 
 import { buildMeritNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { setMeritNotified } from '##/domain/merits/merits';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { getRedisClient } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 import { getForumScraperQueue, addForumScraperJob } from '##/platform/queues/forum-scraper';
@@ -72,9 +75,9 @@ export async function sendMeritNotification({
   const sentMessage = await sendRichTelegramMessage(bot, telegramId, message, job);
 
   logger.info({ telegram_id: telegramId, post_id: postId, message }, 'Merit notification was sent');
-  await setMeritNotified(merit.id, telegramId);
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.merit(telegramId, meritId),
     type: NotificationType.MERIT,
     telegram_id: telegramId,
     metadata: { post_id: postId, merit_id: meritId },

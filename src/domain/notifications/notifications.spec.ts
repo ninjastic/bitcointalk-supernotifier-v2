@@ -4,10 +4,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '##/platform/db/client';
 
 import {
-  buildMetadataPredicates,
   createNotification,
-  findManyNotificationsByTelegramAndPostId,
-  findOneNotification,
+  findExistingNotificationKeys,
+  getNotificationCounts,
+  notificationDedupeKey,
   NotificationType,
 } from './notifications';
 
@@ -18,34 +18,10 @@ describe('notifications domain', () => {
     jest.restoreAllMocks();
   });
 
-  test('buildMetadataPredicates generates parameterized metadata->>key predicates and rejects unknown keys', () => {
-    const predicates = buildMetadataPredicates({
-      post_id: 123,
-      author: 'satoshi',
-      board_id: 1,
-      phrase: 'bitcoin',
-      topic_id: 456,
-    });
-
-    const compiled = predicates.map((p) => dialect.sqlToQuery(p));
-    expect(compiled[0].sql).toContain("metadata\"->>'post_id' = $1");
-    expect(compiled[0].params).toEqual(['123']);
-    expect(compiled[1].sql).toContain("metadata\"->>'author' = $1");
-    expect(compiled[1].params).toEqual(['satoshi']);
-    expect(compiled[2].sql).toContain("metadata\"->>'board_id' = $1");
-    expect(compiled[2].params).toEqual(['1']);
-    expect(compiled[3].sql).toContain("metadata\"->>'phrase' = $1");
-    expect(compiled[3].params).toEqual(['bitcoin']);
-    expect(compiled[4].sql).toContain("metadata\"->>'topic_id' = $1");
-    expect(compiled[4].params).toEqual(['456']);
-
-    for (const q of compiled) {
-      expect(q.sql).not.toContain('@>');
-    }
-
-    expect(() => buildMetadataPredicates({ evil_key: '1; DROP TABLE users;' })).toThrow(
-      'Invalid notification metadata key: evil_key',
-    );
+  test('notificationDedupeKey builds stable canonical keys', () => {
+    expect(notificationDedupeKey.post('10', 99)).toBe('post-10-99');
+    expect(notificationDedupeKey.merit('10', 'm-1')).toBe('merit-10-m-1');
+    expect(notificationDedupeKey.modlog('ml-1', '10')).toBe('modlog-ml-1-10');
   });
 
   test('createNotification handles all 11 notification types', async () => {
@@ -80,6 +56,7 @@ describe('notifications domain', () => {
           id: 'id-1',
           telegram_id: '123',
           type: c.type,
+          dedupe_key: null,
           metadata: c.metadata,
           created_at: new Date(),
           updated_at: new Date(),
@@ -96,41 +73,82 @@ describe('notifications domain', () => {
     }
   });
 
-  test('findOneNotification and findMany helpers emit metadata->>key SQL without @>', async () => {
-    const capturedSql: string[] = [];
+  test('createNotification recovers existing row on id or dedupe_key conflict', async () => {
+    const existingRow = {
+      id: 'id-existing',
+      telegram_id: '42',
+      type: NotificationType.POST_MENTION as const,
+      dedupe_key: 'post-42-100',
+      metadata: { post_id: 100, history: false },
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
 
-    const limitMock = jest.fn().mockResolvedValue([]);
-    const whereMock = jest.fn().mockImplementation((expr) => {
-      capturedSql.push(dialect.sqlToQuery(expr).sql);
-      return Object.assign(Promise.resolve([]), {
-        limit: limitMock,
-      });
+    const onConflictDoNothing = jest.fn().mockReturnValue({
+      returning: jest.fn().mockResolvedValue([]),
     });
-    const fromMock = jest.fn().mockReturnValue({ where: whereMock });
-    jest
-      .spyOn(db, 'select')
-      .mockReturnValue({ from: fromMock } as unknown as ReturnType<typeof db.select>);
+    const values = jest.fn().mockReturnValue({ onConflictDoNothing });
+    jest.spyOn(db, 'insert').mockReturnValue({ values } as unknown as ReturnType<typeof db.insert>);
 
-    await findOneNotification({
-      type: NotificationType.TRACKED_PHRASE,
-      telegram_id: '10',
-      metadata: { post_id: 99, phrase: 'hal' },
+    let capturedWhere: unknown;
+    const limit = jest.fn().mockResolvedValue([existingRow]);
+    const where = jest.fn().mockImplementation((expr) => {
+      capturedWhere = expr;
+      return { limit };
+    });
+    const from = jest.fn().mockReturnValue({ where });
+    jest.spyOn(db, 'select').mockReturnValue({ from } as unknown as ReturnType<typeof db.select>);
+
+    const result = await createNotification({
+      id: 'id-new',
+      dedupe_key: 'post-42-100',
+      type: NotificationType.POST_MENTION,
+      telegram_id: '42',
+      metadata: { post_id: 100, history: false },
     });
 
-    await findManyNotificationsByTelegramAndPostId([{ telegram_id: '10', post_id: 99 }]);
-
-    expect(capturedSql).toHaveLength(2);
-    expect(capturedSql[0]).toContain("metadata\"->>'post_id' =");
-    expect(capturedSql[0]).toContain("metadata\"->>'phrase' =");
-    expect(capturedSql[1]).toContain("metadata\"->>'post_id' =");
-    for (const sqlText of capturedSql) {
-      expect(sqlText).not.toContain('@>');
-    }
+    expect(result).toEqual(existingRow);
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ dedupe_key: 'post-42-100' }));
+    expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
+    const compiled = dialect.sqlToQuery(capturedWhere as never);
+    expect(compiled.sql).toContain('"notifications"."id" = $1');
+    expect(compiled.sql).toContain('"notifications"."dedupe_key" = $2');
+    expect(compiled.params).toEqual(['id-new', 'post-42-100']);
   });
 
-  test('findMany helpers short-circuit on empty input', async () => {
+  test('findExistingNotificationKeys short-circuits empty input, deduplicates, and chunks IN queries', async () => {
     const selectSpy = jest.spyOn(db, 'select');
-    expect(await findManyNotificationsByTelegramAndPostId([])).toEqual([]);
+    expect(await findExistingNotificationKeys([])).toEqual(new Set());
     expect(selectSpy).not.toHaveBeenCalled();
+
+    const paramsSizes: number[] = [];
+    const where = jest.fn().mockImplementation(async (expr) => {
+      const compiled = dialect.sqlToQuery(expr);
+      paramsSizes.push(compiled.params.length);
+      return paramsSizes.length === 1
+        ? [{ dedupe_key: 'post-1-0' }, { dedupe_key: null }]
+        : [{ dedupe_key: 'post-1-500' }];
+    });
+    const from = jest.fn().mockReturnValue({ where });
+    selectSpy.mockReturnValue({ from } as unknown as ReturnType<typeof db.select>);
+
+    const keys = Array.from({ length: 505 }, (_, i) => `post-1-${i}`);
+    keys.push('post-1-0', 'post-1-1');
+
+    const result = await findExistingNotificationKeys(keys);
+    expect(paramsSizes).toEqual([500, 5]);
+    expect(result).toEqual(new Set(['post-1-0', 'post-1-500']));
+  });
+
+  test('getNotificationCounts groups merit vs non-merit notification types', async () => {
+    const groupBy = jest.fn().mockResolvedValue([
+      { type: NotificationType.MERIT, count: 4 },
+      { type: NotificationType.POST_MENTION, count: 7 },
+      { type: NotificationType.TRACKED_TOPIC, count: 3 },
+    ]);
+    const from = jest.fn().mockReturnValue({ groupBy });
+    jest.spyOn(db, 'select').mockReturnValue({ from } as unknown as ReturnType<typeof db.select>);
+
+    expect(await getNotificationCounts()).toEqual({ mentions: 10, merits: 4, total: 14 });
   });
 });

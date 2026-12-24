@@ -1,9 +1,9 @@
 import type { TopicWithPost } from '##/domain/posts/topics';
-import type { Post } from '##/platform/db/types';
+import type { Board, Post } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { subDays } from 'date-fns';
-import { and, eq, gte, ne, count, sql } from 'drizzle-orm';
+import { and, count, eq, gte, ne, sql } from 'drizzle-orm';
 
 import { NotificationType } from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
@@ -11,13 +11,13 @@ import { db } from '##/platform/db/client';
 import { posts, topics } from '##/platform/db/schema';
 import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 
-import type { PreparedTrackedBoardContext } from './prepared-checker-data';
+import type { CheckerContext } from './prepared-checker-data';
 
 type Result = NotificationResult<RecipeMetadata['sendTrackedBoardNotification']>;
 
 interface Params {
   topics: TopicWithPost[];
-  context: PreparedTrackedBoardContext;
+  context: CheckerContext;
 }
 
 async function authorPostStats(post: Post) {
@@ -36,7 +36,8 @@ async function checkPotentialSpam(post: Post): Promise<boolean> {
     .select({ id: topics.id })
     .from(topics)
     .innerJoin(posts, eq(topics.post_id, posts.post_id))
-    .where(and(eq(posts.title, post.title), gte(posts.date, subDays(new Date(), 1))));
+    .where(and(eq(posts.title, post.title), gte(posts.date, subDays(new Date(), 1))))
+    .limit(2);
 
   return matchingTopics.length > 1;
 }
@@ -50,37 +51,60 @@ async function checkIsTopicMoved(post: Post): Promise<boolean> {
     .select({ id: topics.id })
     .from(topics)
     .innerJoin(posts, eq(topics.post_id, posts.post_id))
-    .where(and(eq(posts.title, originalTitle), gte(posts.date, subDays(new Date(), 7))));
+    .where(and(eq(posts.title, originalTitle), gte(posts.date, subDays(new Date(), 7))))
+    .limit(1);
 
   return matchingTopics.length > 0;
 }
 
-async function processTopic(
-  topic: TopicWithPost,
-  context: PreparedTrackedBoardContext,
-): Promise<Result[]> {
+async function processTopic(topic: TopicWithPost, context: CheckerContext): Promise<Result[]> {
   const data: Result[] = [];
-  if (topic.post.board_id === null || topic.post.board_id === undefined) return data;
-
-  const trackedBoardsWithMatchingTopics =
-    context.trackedBoardsByBoardId.get(topic.post.board_id) ?? [];
-
-  if (!trackedBoardsWithMatchingTopics.length) return data;
   const { post } = topic;
+  if (post.board_id === null || post.board_id === undefined) return data;
+
+  const trackedBoardsWithMatchingTopics = context.trackedBoardsByBoardId.get(post.board_id) ?? [];
+  if (!trackedBoardsWithMatchingTopics.length) return data;
+
+  const eligible = trackedBoardsWithMatchingTopics.flatMap((trackedBoard) => {
+    const user = context.usersByTelegramId.get(trackedBoard.telegram_id);
+    if (
+      !user ||
+      !shouldNotifyUserWithIndex(post, user, context.ignoreIndex, {
+        checkIgnoredTopic: false,
+        checkIgnoredBoard: false,
+      })
+    ) {
+      return [];
+    }
+    return [{ trackedBoard, user }];
+  });
+
+  if (!eligible.length) return data;
+
   const stats = await authorPostStats(post);
   if (stats.total < 10 && stats.duplicate) return data;
   if ((await checkPotentialSpam(post)) || (await checkIsTopicMoved(post))) return data;
 
-  for (const trackedBoard of trackedBoardsWithMatchingTopics) {
-    const { user } = trackedBoard;
-    if (!user || !shouldNotifyUserWithIndex(post, user, context.ignoredIndex)) continue;
-    const minimum =
-      (await cache.recover<number>(`${user.telegram_id}:minTrackedBoardAuthorPostCount`)) ?? 1;
+  const minimums = await cache.recoverMany<number>(
+    eligible.map(({ user }) => `${user.telegram_id}:minTrackedBoardAuthorPostCount`),
+  );
+
+  for (let i = 0; i < eligible.length; i++) {
+    const { trackedBoard, user } = eligible[i];
+    const minimum = minimums[i] ?? 1;
     if (stats.total < minimum) continue;
+
     data.push({
       userId: user.id,
       type: NotificationType.TRACKED_BOARD,
-      metadata: { post, user, trackedBoard },
+      metadata: {
+        post,
+        user,
+        trackedBoard: {
+          ...trackedBoard,
+          board: (context.boardsById.get(trackedBoard.board_id) ?? null) as Board | null,
+        } as RecipeMetadata['sendTrackedBoardNotification']['trackedBoard'],
+      },
     });
   }
 

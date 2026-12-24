@@ -16,11 +16,8 @@ export interface IgnoredBoardInput {
   board_id: number;
 }
 
-export async function findIgnoredBoards(): Promise<IgnoredBoardWithRelations[]> {
-  const rows = await db.query.ignoredBoards.findMany({
-    with: { board: true, user: true },
-  });
-  return rows as IgnoredBoardWithRelations[];
+export async function findIgnoredBoards(): Promise<IgnoredBoard[]> {
+  return db.select().from(ignoredBoards);
 }
 
 export async function findIgnoredBoardsByTelegramId(

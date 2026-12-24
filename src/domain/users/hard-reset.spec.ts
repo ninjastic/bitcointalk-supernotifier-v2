@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from 'bun:test';
 
+import { CHECKER_ADVANCED_MATCHES_CACHE } from '##/domain/tracking/advanced-matches';
 import {
   findTrackedPhraseById,
   removeTrackedPhrase,
@@ -30,14 +31,15 @@ describe('hardResetUser', () => {
 
     await hardResetUser('701');
 
-    expect(execute).toHaveBeenCalledTimes(17);
+    expect(execute).toHaveBeenCalledTimes(13);
     const keys = invalidate.mock.calls.map(([key]) => key);
     expect(keys).not.toContain('trackedTopics');
     expect(keys).not.toContain('ignoredTopics');
     expect(keys).not.toContain('ignoredUsers');
+    expect(keys).not.toContain('advancedMatches');
     expect(keys).toEqual(
       expect.arrayContaining([
-        'advancedMatches',
+        CHECKER_ADVANCED_MATCHES_CACHE,
         TRACKED_PHRASES_CACHE,
         'meritCount:701',
         '701:minTrackedBoardAuthorPostCount',

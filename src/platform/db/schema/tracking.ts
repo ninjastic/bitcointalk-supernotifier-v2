@@ -32,7 +32,10 @@ export const trackedBoards = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
   },
-  (table) => [uniqueIndex('IDX_7da7625fd78ae286b228743fdd').on(table.board_id, table.telegram_id)],
+  (table) => [
+    uniqueIndex('IDX_7da7625fd78ae286b228743fdd').on(table.board_id, table.telegram_id),
+    index('tracked_boards_telegram_id_idx').on(table.telegram_id),
+  ],
 );
 
 export const ignoredBoards = pgTable(
@@ -101,6 +104,11 @@ export const trackedTopicsUsers = pgTable(
   (table) => [
     index('tracked_topics_users_telegram_id_idx').on(table.telegram_id),
     index('tracked_topics_users_tracked_topic_id_idx').on(table.tracked_topic_id),
+    uniqueIndex('tracked_topics_users_chat_topic_user_unique').on(
+      table.telegram_id,
+      table.tracked_topic_id,
+      sql`lower(btrim(${table.username}))`,
+    ),
   ],
 );
 

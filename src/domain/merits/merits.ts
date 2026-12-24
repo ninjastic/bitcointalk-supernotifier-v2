@@ -1,4 +1,3 @@
-import { appendRecipient } from '##/platform/db/recipients';
 import type { estypes } from '@elastic/elasticsearch';
 import type { Merit, MeritWithPost, NewMerit } from '##/platform/db/types';
 
@@ -85,18 +84,6 @@ export async function getLatestUncheckedMerits(limit?: number): Promise<MeritWit
     limit,
   });
   return rows as MeritWithPost[];
-}
-
-export async function setMeritNotified(id: string, telegramId: string): Promise<void> {
-  const [updated] = await db
-    .update(merits)
-    .set({
-      notified: true,
-      notified_to: appendRecipient(merits.notified_to, telegramId),
-    })
-    .where(eq(merits.id, id))
-    .returning({ id: merits.id });
-  if (!updated) throw new Error('merits record missing');
 }
 
 export async function getUserMeritCountOnPeriod({

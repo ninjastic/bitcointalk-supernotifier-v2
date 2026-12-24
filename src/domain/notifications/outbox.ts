@@ -1,6 +1,13 @@
 import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '##/platform/db/client';
-import { posts, topics, merits, modlog, telegramOutbox } from '##/platform/db/schema';
+import {
+  posts,
+  postsVersions,
+  topics,
+  merits,
+  modlog,
+  telegramOutbox,
+} from '##/platform/db/schema';
 import { getTelegramQueue } from '##/platform/queues/telegram';
 import type { RecipeMetadata, RecipeNames } from '##/platform/queues/types';
 
@@ -12,6 +19,7 @@ export interface PendingNotification {
 
 interface CheckedSources {
   postIds?: number[];
+  versionIds?: string[];
   topicIds?: number[];
   meritIds?: string[];
   modlogId?: string;
@@ -27,7 +35,16 @@ export async function commitNotifications(jobs: PendingNotification[], sources: 
         .onConflictDoNothing();
     }
     if (sources.postIds?.length) {
-      await tx.update(posts).set({ checked: true }).where(inArray(posts.post_id, sources.postIds));
+      await tx
+        .update(posts)
+        .set({ checked: true, updated_at: sql`${posts.updated_at}` })
+        .where(inArray(posts.post_id, sources.postIds));
+    }
+    if (sources.versionIds?.length) {
+      await tx
+        .update(postsVersions)
+        .set({ checked: true, updated_at: sql`${postsVersions.updated_at}` })
+        .where(inArray(postsVersions.id, sources.versionIds));
     }
     if (sources.topicIds?.length) {
       await tx
@@ -36,10 +53,16 @@ export async function commitNotifications(jobs: PendingNotification[], sources: 
         .where(inArray(topics.topic_id, sources.topicIds));
     }
     if (sources.meritIds?.length) {
-      await tx.update(merits).set({ checked: true }).where(inArray(merits.id, sources.meritIds));
+      await tx
+        .update(merits)
+        .set({ checked: true, updated_at: sql`${merits.updated_at}` })
+        .where(inArray(merits.id, sources.meritIds));
     }
     if (sources.modlogId) {
-      await tx.update(modlog).set({ checked: true }).where(eq(modlog.id, sources.modlogId));
+      await tx
+        .update(modlog)
+        .set({ checked: true, updated_at: sql`${modlog.updated_at}` })
+        .where(eq(modlog.id, sources.modlogId));
     }
   });
 }

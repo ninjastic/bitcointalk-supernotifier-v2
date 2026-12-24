@@ -60,6 +60,7 @@ function normalizePostContent(content: string, date: Date): string {
 export async function savePostVersion(data: NewPostVersion): Promise<PostVersion> {
   const normalized: NewPostVersion = {
     ...data,
+    checked: data.checked ?? Boolean(data.deleted || !data.new_content),
     edit_date:
       data.edit_date === null || data.edit_date === undefined
         ? data.edit_date
@@ -80,8 +81,8 @@ export async function markTopicPostsDeleted(topicId: number): Promise<PostVersio
       .from(posts)
       .where(eq(posts.topic_id, topicId));
     const result = await tx.execute<PostVersion>(sql`
-      INSERT INTO posts_versions (post_id, deleted)
-      SELECT p.post_id, true FROM posts p
+      INSERT INTO posts_versions (post_id, deleted, checked)
+      SELECT p.post_id, true, true FROM posts p
       WHERE p.topic_id = ${topicId}
         AND NOT EXISTS (
           SELECT 1 FROM posts_versions v WHERE v.post_id = p.post_id AND v.deleted
@@ -128,32 +129,28 @@ export async function getLatestPostVersion(postId: number): Promise<{
   lastContent: string | null | undefined;
   deleted: boolean;
 }> {
-  const [lastTitleRows, lastContentRows, deletedRows] = await Promise.all([
-    db
-      .select()
-      .from(postsVersions)
-      .where(and(eq(postsVersions.post_id, postId), isNotNull(postsVersions.new_title)))
-      .orderBy(desc(postsVersions.created_at))
-      .limit(1),
-    db
-      .select()
-      .from(postsVersions)
-      .where(and(eq(postsVersions.post_id, postId), isNotNull(postsVersions.new_content)))
-      .orderBy(desc(postsVersions.created_at))
-      .limit(1),
-    db
-      .select()
-      .from(postsVersions)
-      .where(and(eq(postsVersions.post_id, postId), eq(postsVersions.deleted, true)))
-      .orderBy(desc(postsVersions.created_at))
-      .limit(1),
-  ]);
+  const rows = await db
+    .select({
+      new_title: postsVersions.new_title,
+      new_content: postsVersions.new_content,
+      deleted: postsVersions.deleted,
+    })
+    .from(postsVersions)
+    .where(eq(postsVersions.post_id, postId))
+    .orderBy(desc(postsVersions.created_at));
 
-  return {
-    lastTitle: lastTitleRows[0]?.new_title,
-    lastContent: lastContentRows[0]?.new_content,
-    deleted: Boolean(deletedRows[0]),
-  };
+  let lastTitle: string | null | undefined;
+  let lastContent: string | null | undefined;
+  let deleted = false;
+
+  for (const row of rows) {
+    if (row.deleted) deleted = true;
+    if (lastTitle === undefined && row.new_title !== null) lastTitle = row.new_title;
+    if (lastContent === undefined && row.new_content !== null) lastContent = row.new_content;
+    if (deleted && lastTitle !== undefined && lastContent !== undefined) break;
+  }
+
+  return { lastTitle, lastContent, deleted };
 }
 
 export async function generatePostNewEditedVersion(
@@ -175,27 +172,14 @@ export async function generatePostNewEditedVersion(
     return null;
   }
 
-  const previousPostToCompare = { title: savedPost.title, content: savedPost.content };
+  const previousTitle = latestPostVersionChanges.lastTitle || savedPost.title;
+  const previousContent = latestPostVersionChanges.lastContent || savedPost.content;
 
-  if (latestPostVersionChanges.lastTitle) {
-    previousPostToCompare.title = latestPostVersionChanges.lastTitle;
-  }
-
-  if (latestPostVersionChanges.lastContent) {
-    previousPostToCompare.content = latestPostVersionChanges.lastContent;
-  }
-
-  const fixedPreviousPostContent = normalizePostContent(
-    previousPostToCompare.content,
-    new Date(savedPost.date),
-  );
-  const fixedCurrentLivePostContent = normalizePostContent(
-    currentLivePost.content,
-    new Date(savedPost.date),
-  );
-
-  const hasTitleChanged = previousPostToCompare.title !== currentLivePost.title;
-  const hasContentChanged = fixedPreviousPostContent !== fixedCurrentLivePostContent;
+  const hasTitleChanged = previousTitle !== currentLivePost.title;
+  const hasContentChanged =
+    previousContent !== currentLivePost.content &&
+    normalizePostContent(previousContent, new Date(savedPost.date)) !==
+      normalizePostContent(currentLivePost.content, new Date(savedPost.date));
 
   if (!hasTitleChanged && !hasContentChanged) {
     return null;

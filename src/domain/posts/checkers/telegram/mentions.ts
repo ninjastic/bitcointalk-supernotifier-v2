@@ -1,36 +1,30 @@
-import type { IgnoredBoard, IgnoredTopic, IgnoredUser, User } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
 import {
-  createNotificationIgnoreIndex,
   isUserMentionedInPreparedContent,
   shouldNotifyUserWithIndex,
 } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
-import type { PreparedCheckerPost } from './prepared-checker-data';
+import type { CheckerContext, PreparedCheckerPost } from './prepared-checker-data';
 
 type TelegramMentionsResult = NotificationResult<RecipeMetadata['sendMentionNotification']>;
 
 interface Params {
   posts: PreparedCheckerPost[];
   postsVersions: PreparedCheckerPost[];
-  users: User[];
-  ignoredUsers: IgnoredUser[];
-  ignoredTopics: IgnoredTopic[];
-  ignoredBoards: IgnoredBoard[];
+  context: CheckerContext;
 }
 
 function processPost(
   preparedPost: PreparedCheckerPost,
-  usersList: User[],
-  ignoredIndex: ReturnType<typeof createNotificationIgnoreIndex>,
+  context: CheckerContext,
 ): TelegramMentionsResult[] {
   const data: TelegramMentionsResult[] = [];
   const { post, preparedMentionContent } = preparedPost;
 
-  for (const user of usersList) {
+  for (const user of context.mentionUsers) {
     try {
       const { isMentioned, mentionType } = isUserMentionedInPreparedContent(
         preparedMentionContent,
@@ -38,8 +32,8 @@ function processPost(
         user.enable_only_direct_mentions,
         user.enable_ignore_nested_quotes,
       );
-      if (!user.username || !isMentioned || !mentionType) continue;
-      if (!shouldNotifyUserWithIndex(post, user, ignoredIndex)) continue;
+      if (!isMentioned || !mentionType) continue;
+      if (!shouldNotifyUserWithIndex(post, user, context.ignoreIndex)) continue;
 
       data.push({
         userId: user.id,
@@ -57,20 +51,16 @@ function processPost(
   return data;
 }
 
-export async function telegramMentionsChecker({
+export function telegramMentionsChecker({
   posts,
   postsVersions,
-  users,
-  ignoredUsers,
-  ignoredTopics,
-  ignoredBoards,
-}: Params): Promise<TelegramMentionsResult[]> {
+  context,
+}: Params): TelegramMentionsResult[] {
   const data: TelegramMentionsResult[] = [];
-  const ignoredIndex = createNotificationIgnoreIndex(ignoredUsers, ignoredTopics, ignoredBoards);
 
   for (const post of posts) {
     try {
-      data.push(...processPost(post, users, ignoredIndex));
+      data.push(...processPost(post, context));
     } catch (error) {
       logger.error(
         { error, postId: post.post.post_id },
@@ -81,7 +71,7 @@ export async function telegramMentionsChecker({
 
   for (const postVersion of postsVersions) {
     try {
-      data.push(...processPost(postVersion, users, ignoredIndex));
+      data.push(...processPost(postVersion, context));
     } catch (error) {
       logger.error(
         { error, postId: postVersion.post.post_id },

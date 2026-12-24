@@ -3,8 +3,11 @@ import type { Post } from '##/platform/db/types';
 
 import { buildTrackedTopicNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
-import { setPostNotified } from '##/domain/posts/posts';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
@@ -37,9 +40,9 @@ export async function sendTrackedTopicNotification({
     { telegram_id: telegramId, post_id: postId, message },
     'Tracked Topic notification was sent',
   );
-  await setPostNotified(post.post_id, telegramId);
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.post(telegramId, postId),
     type: NotificationType.TRACKED_TOPIC,
     telegram_id: telegramId,
     metadata: { post_id: postId },

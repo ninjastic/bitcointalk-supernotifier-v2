@@ -2,31 +2,38 @@ import type { TopicWithPost } from '##/domain/posts/topics';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import { shouldNotifyUser } from '##/platform/forum/utils';
+import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
-import type { PreparedTrackedUserContext } from './prepared-checker-data';
+import type { CheckerContext } from './prepared-checker-data';
 
 type Result = NotificationResult<RecipeMetadata['sendTrackedUserNotification']>;
 
 interface Params {
   topics: TopicWithPost[];
-  context: PreparedTrackedUserContext;
+  context: CheckerContext;
 }
 
-function processTopic(topic: TopicWithPost, context: PreparedTrackedUserContext): Result[] {
+function processTopic(topic: TopicWithPost, context: CheckerContext): Result[] {
   const data: Result[] = [];
+  const { post } = topic;
   const trackedUsersWithMatchingTopics =
-    context.trackedUsersByUsername.get(topic.post.author.toLowerCase()) ?? [];
+    context.trackedUsersByUsername.get(post.author.toLowerCase()) ?? [];
 
   for (const trackedUser of trackedUsersWithMatchingTopics) {
     try {
-      const user = trackedUser.user;
-      if (!user) continue;
-      const { post } = topic;
-
       if (!trackedUser.only_topics) continue;
-      if (!shouldNotifyUser(post, user, [], [])) continue;
+      const user = context.usersByTelegramId.get(trackedUser.telegram_id);
+      if (!user) continue;
+      if (
+        !shouldNotifyUserWithIndex(post, user, context.ignoreIndex, {
+          checkIgnoredAuthor: false,
+          checkIgnoredTopic: false,
+          checkIgnoredBoard: false,
+        })
+      ) {
+        continue;
+      }
 
       data.push({
         userId: user.id,
@@ -35,8 +42,8 @@ function processTopic(topic: TopicWithPost, context: PreparedTrackedUserContext)
       });
     } catch (error) {
       logger.error(
-        { error, topicId: topic.topic_id, telegramId: trackedUser.user?.telegram_id },
-        `Error processing user ${trackedUser.user?.telegram_id} for topic ${topic.topic_id}`,
+        { error, topicId: topic.topic_id, telegramId: trackedUser.telegram_id },
+        `Error processing user ${trackedUser.telegram_id} for topic ${topic.topic_id}`,
       );
     }
   }
@@ -44,10 +51,7 @@ function processTopic(topic: TopicWithPost, context: PreparedTrackedUserContext)
   return data;
 }
 
-export async function telegramTrackedUserTopicsChecker({
-  topics,
-  context,
-}: Params): Promise<Result[]> {
+export function telegramTrackedUserTopicsChecker({ topics, context }: Params): Result[] {
   const data: Result[] = [];
 
   for (const topic of topics) {

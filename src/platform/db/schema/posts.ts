@@ -45,7 +45,10 @@ export const posts = pgTable(
     date: timestamp('date', { withTimezone: true }).notNull(),
     boards: varchar('boards').array().notNull(),
     notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to').array().notNull(),
+    notified_to: bigintString('notified_to')
+      .array()
+      .default(sql`'{}'`)
+      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     archive: boolean('archive').default(false),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -90,6 +93,8 @@ export const topics = pgTable(
     index('topics_pending_idx')
       .on(table.topic_id)
       .where(sql`${table.notification_pending} = true`),
+    index('topics_updated_at_topic_id_idx').on(table.updated_at, table.topic_id),
+    index('topics_post_id_idx').on(table.post_id),
   ],
 );
 
@@ -108,7 +113,10 @@ export const postsHistory = pgTable(
     date: timestamp('date', { withTimezone: true }).notNull(),
     version: integer('version').notNull(),
     notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to').array().notNull(),
+    notified_to: bigintString('notified_to')
+      .array()
+      .default(sql`'{}'`)
+      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     deleted: boolean('deleted').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
@@ -139,6 +147,7 @@ export const postsVersions = pgTable(
     new_content: varchar('new_content'),
     edit_date: timestamp('edit_date', { withTimezone: true }),
     deleted: boolean('deleted').default(false).notNull(),
+    checked: boolean('checked').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
       .defaultNow()
@@ -146,11 +155,13 @@ export const postsVersions = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    index('IDX_0d990460476440ed5e71cd5d7c').on(table.post_id, table.edit_date, table.created_at),
-    index('posts_versions_active_content_idx')
-      .on(table.post_id)
-      .where(sql`${table.deleted} = false AND ${table.new_content} IS NOT NULL`),
-    index('posts_versions_new_title_idx').on(table.new_title),
+    index('posts_versions_post_id_created_at_idx').on(table.post_id, table.created_at.desc()),
+    index('posts_versions_unchecked_idx')
+      .on(table.id)
+      .where(
+        sql`${table.checked} = false AND ${table.deleted} = false AND ${table.new_content} IS NOT NULL`,
+      ),
+    index('posts_versions_updated_at_id_idx').on(table.updated_at, table.id),
     index('posts_versions_post_id_deleted_idx').on(table.post_id, table.deleted),
   ],
 );
@@ -164,32 +175,6 @@ export const topicsMissing = pgTable('topics_missing', {
   id: integer('id').primaryKey(),
   verified_at: timestamp('verified_at').defaultNow().notNull(),
 });
-
-export const addresses = pgTable(
-  'addresses',
-  {
-    id: uuid('id')
-      .default(sql`uuid_generate_v4()`)
-      .primaryKey(),
-    coin: varchar('coin').notNull(),
-    address: varchar('address').notNull(),
-    posts_id: integer('posts_id').array().notNull(),
-    created_at: timestamp('created_at').defaultNow().notNull(),
-    updated_at: timestamp('updated_at')
-      .defaultNow()
-      .notNull()
-      .$onUpdate(() => new Date()),
-    authors: varchar('authors').array(),
-    authors_uid: integer('authors_uid').array(),
-  },
-  (table) => [
-    uniqueIndex('UQ_69b31ba33682e27f43b4754126a').on(table.address),
-    index('addresses_authors_idx').using('gin', sql`array_lowercase(${table.authors})`),
-    index('addresses_authors_uid_idx').using('gin', table.authors_uid),
-    index('addresses_posts_id_idx').using('gin', table.posts_id),
-    index('addresses_updated_at_idx').on(table.updated_at),
-  ],
-);
 
 export const postsAddresses = pgTable(
   'posts_addresses',

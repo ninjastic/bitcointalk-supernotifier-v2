@@ -53,7 +53,6 @@ export const advancedMatchBoards = pgTable(
     board_id: integer('board_id')
       .notNull()
       .references(() => boards.board_id),
-    name: varchar('name'),
   },
   (table) => [index('am_boards_match_id_idx').on(table.advanced_match_id)],
 );

@@ -1,7 +1,6 @@
 import type { InferInsertModel, InferSelectModel } from 'drizzle-orm';
 
 import type {
-  addresses,
   advancedMatchAuthors,
   advancedMatchBoards,
   advancedMatches,
@@ -56,9 +55,6 @@ export type NewPostVersion = InferInsertModel<typeof postsVersions>;
 
 export type PostMissing = InferSelectModel<typeof postsMissing>;
 export type TopicMissing = InferSelectModel<typeof topicsMissing>;
-
-export type Address = InferSelectModel<typeof addresses>;
-export type NewAddress = InferInsertModel<typeof addresses>;
 
 export type PostAddress = InferSelectModel<typeof postsAddresses>;
 export type NewPostAddress = InferInsertModel<typeof postsAddresses>;

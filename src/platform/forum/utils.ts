@@ -47,23 +47,49 @@ export async function queueRepeatableFunction(
   }
 }
 
+const MAX_REGEX_CACHE_SIZE = 20_000;
+const regexCache = new Map<string, RegExp>();
+
+export function getCachedRegex(pattern: string, flags = 'i'): RegExp {
+  const key = `${flags}:${pattern}`;
+  const cached = regexCache.get(key);
+  if (cached) return cached;
+
+  if (regexCache.size >= MAX_REGEX_CACHE_SIZE) {
+    regexCache.clear();
+  }
+
+  const compiled = new RegExp(pattern, flags);
+  regexCache.set(key, compiled);
+  return compiled;
+}
+
 export const escapeUsername = (text: string): string =>
   text.replace(/([.*+?^${}()|[\]\\<>])/g, '\\$1');
 
 export function createMentionRegex(username: string): RegExp {
-  return new RegExp(`(?<!\\w)${escapeUsername(username)}(?!\\w)`, 'gi');
+  return getCachedRegex(`(?<!\\w)${escapeUsername(username)}(?!\\w)`, 'i');
 }
 
 export interface PreparedPostMentionContent {
   quoteHeaderText: string;
+  quoteHeaderLower: string;
   directQuoteHeaderText: string;
+  directQuoteHeaderLower: string;
   contentWithoutQuoteHeaders: string;
+  contentWithoutQuoteHeadersLower: string;
 }
 
 export interface NotificationIgnoreIndex {
   ignoredUsersByAuthor: Map<string, Set<string>>;
   ignoredTopicsByTopicId: Map<number, Set<string>>;
   ignoredBoardsByKey: Set<string>;
+}
+
+export interface NotificationIgnorePolicy {
+  checkIgnoredAuthor?: boolean;
+  checkIgnoredTopic?: boolean;
+  checkIgnoredBoard?: boolean;
 }
 
 const emptyNotificationIgnoreIndex: NotificationIgnoreIndex = {
@@ -126,59 +152,36 @@ export function preparePostMentionContent(content: string): PreparedPostMentionC
 
   post$('div.quoteheader').remove();
 
+  const contentWithoutQuoteHeaders = post$.root().text();
+
   return {
     quoteHeaderText,
+    quoteHeaderLower: quoteHeaderText.toLowerCase(),
     directQuoteHeaderText,
-    contentWithoutQuoteHeaders: post$.root().text(),
+    directQuoteHeaderLower: directQuoteHeaderText.toLowerCase(),
+    contentWithoutQuoteHeaders,
+    contentWithoutQuoteHeadersLower: contentWithoutQuoteHeaders.toLowerCase(),
   };
-}
-
-export function shouldNotifyUser(
-  post: Post,
-  user: User,
-  ignoredUsers: IgnoredUser[] = [],
-  ignoredTopics: IgnoredTopic[] = [],
-  ignoredBoards: IgnoredBoard[] = [],
-): boolean {
-  const isSameUsername = user.username && post.author.toLowerCase() === user.username.toLowerCase();
-  const isSameUid = user.user_id && post.author_uid === user.user_id;
-  const isUserBlocked = user.blocked;
-  const isAuthorIgnored = ignoredUsers
-    .find((ignoredUser) => ignoredUser.username.toLowerCase() === post.author.toLowerCase())
-    ?.ignoring.includes(user.telegram_id);
-  const isTopicIgnored = ignoredTopics
-    .find((ignoredTopic) => ignoredTopic.topic_id === post.topic_id)
-    ?.ignoring.includes(user.telegram_id);
-  const isBoardIgnored = ignoredBoards.find(
-    (ignoredBoard) =>
-      ignoredBoard.board_id === post.board_id && ignoredBoard.telegram_id === user.telegram_id,
-  );
-
-  return !(
-    isSameUsername ||
-    isSameUid ||
-    isAuthorIgnored ||
-    isTopicIgnored ||
-    isUserBlocked ||
-    isBoardIgnored
-  );
 }
 
 export function shouldNotifyUserWithIndex(
   post: Post,
   user: User,
   ignoreIndex: NotificationIgnoreIndex = emptyNotificationIgnoreIndex,
+  policy: NotificationIgnorePolicy = {},
 ): boolean {
-  const isSameUsername = user.username && post.author.toLowerCase() === user.username.toLowerCase();
-  const isSameUid = user.user_id && post.author_uid === user.user_id;
+  const { checkIgnoredAuthor = true, checkIgnoredTopic = true, checkIgnoredBoard = true } = policy;
+  const authorLower = post.author.toLowerCase();
+  const isSameUsername = Boolean(user.username) && authorLower === user.username!.toLowerCase();
+  const isSameUid = Boolean(user.user_id) && post.author_uid === user.user_id;
   const isUserBlocked = user.blocked;
-  const isAuthorIgnored = ignoreIndex.ignoredUsersByAuthor
-    .get(post.author.toLowerCase())
-    ?.has(user.telegram_id);
-  const isTopicIgnored = ignoreIndex.ignoredTopicsByTopicId
-    .get(post.topic_id)
-    ?.has(user.telegram_id);
-  const isBoardIgnored = ignoreIndex.ignoredBoardsByKey.has(`${post.board_id}:${user.telegram_id}`);
+  const isAuthorIgnored =
+    checkIgnoredAuthor && ignoreIndex.ignoredUsersByAuthor.get(authorLower)?.has(user.telegram_id);
+  const isTopicIgnored =
+    checkIgnoredTopic &&
+    ignoreIndex.ignoredTopicsByTopicId.get(post.topic_id)?.has(user.telegram_id);
+  const isBoardIgnored =
+    checkIgnoredBoard && ignoreIndex.ignoredBoardsByKey.has(`${post.board_id}:${user.telegram_id}`);
 
   return !(
     isSameUsername ||
@@ -201,41 +204,47 @@ export function isUserMentionedInPreparedContent(
 } {
   if (!user.username) return { isMentioned: false, mentionType: null };
 
-  const regexList: Array<{
-    expression: RegExp;
-    mentionType: MentionType;
-  }> = [];
+  const usernameLower = user.username.toLowerCase();
+  const escaped = escapeUsername(user.username);
+  const quoteText = ignoreNestedQuotes
+    ? preparedContent.directQuoteHeaderText
+    : preparedContent.quoteHeaderText;
+  const quoteLower = ignoreNestedQuotes
+    ? preparedContent.directQuoteHeaderLower
+    : preparedContent.quoteHeaderLower;
 
-  const quoteRegex = new RegExp(`Quote from: ${escapeUsername(user.username)} on`, 'gi');
-  regexList.push({ expression: quoteRegex, mentionType: 'quoted_mention' });
+  if (
+    quoteLower.includes(`quote from: ${usernameLower} on`) &&
+    getCachedRegex(`Quote from: ${escaped} on`, 'i').test(quoteText)
+  ) {
+    return { isMentioned: true, mentionType: 'quoted_mention' };
+  }
 
-  const directMentionRegex = new RegExp(`@${escapeUsername(user.username)}`, 'gi');
-  regexList.push({ expression: directMentionRegex, mentionType: 'direct_mention' });
+  const bodyText = preparedContent.contentWithoutQuoteHeaders;
+  const bodyLower = preparedContent.contentWithoutQuoteHeadersLower;
 
-  if (!onlyDirectAndQuote) {
-    const usernameRegex = createMentionRegex(user.username);
-    regexList.push({ expression: usernameRegex, mentionType: 'username' });
+  if (
+    bodyLower.includes(`@${usernameLower}`) &&
+    getCachedRegex(`@${escaped}(?!\\w)`, 'i').test(bodyText)
+  ) {
+    return { isMentioned: true, mentionType: 'direct_mention' };
+  }
+
+  if (
+    !onlyDirectAndQuote &&
+    bodyLower.includes(usernameLower) &&
+    createMentionRegex(user.username).test(bodyText)
+  ) {
+    return { isMentioned: true, mentionType: 'username' };
   }
 
   if (user.alternative_usernames?.length) {
     for (const altUsername of user.alternative_usernames) {
       const trimmed = altUsername.trim();
       if (!trimmed) continue;
-      const altUsernameRegex = createMentionRegex(trimmed);
-      regexList.push({ expression: altUsernameRegex, mentionType: 'alternative_username' });
-    }
-  }
-
-  for (const regex of regexList) {
-    const textToSearch =
-      regex.mentionType === 'quoted_mention'
-        ? ignoreNestedQuotes
-          ? preparedContent.directQuoteHeaderText
-          : preparedContent.quoteHeaderText
-        : preparedContent.contentWithoutQuoteHeaders;
-
-    if (textToSearch.match(regex.expression)) {
-      return { isMentioned: true, mentionType: regex.mentionType };
+      if (bodyLower.includes(trimmed.toLowerCase()) && createMentionRegex(trimmed).test(bodyText)) {
+        return { isMentioned: true, mentionType: 'alternative_username' };
+      }
     }
   }
 

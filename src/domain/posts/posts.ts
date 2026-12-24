@@ -1,4 +1,3 @@
-import { appendRecipient } from '##/platform/db/recipients';
 import type { estypes } from '@elastic/elasticsearch';
 import type { NewPost, Post } from '##/platform/db/types';
 import type { FindPostsESConditions, PostFromES } from '##/platform/elastic/posts-search';
@@ -73,18 +72,6 @@ export async function updatePost(data: NewPost): Promise<Post | undefined> {
     await cache.save(`post:${normalized.post_id}`, saved, 'EX', 300);
   }
   return existing;
-}
-
-export async function setPostNotified(postId: number, telegramId: string): Promise<void> {
-  const [updated] = await db
-    .update(posts)
-    .set({
-      notified: true,
-      notified_to: appendRecipient(posts.notified_to, telegramId),
-    })
-    .where(eq(posts.post_id, postId))
-    .returning({ id: posts.id });
-  if (!updated) throw new Error(`Post ${postId} not found`);
 }
 
 export async function findPostTopic(postId: number) {

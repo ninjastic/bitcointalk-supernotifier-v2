@@ -177,7 +177,6 @@ async function setupConversation(
         enable_ignore_nested_quotes: false,
         enable_new_notifications: false,
         enable_merits: meritsEnabled,
-        language: 'en',
         telegram_id: telegramId,
         blocked: false,
         is_group: false,

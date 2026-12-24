@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   pgTable,
   timestamp,
@@ -29,7 +30,10 @@ export const merits = pgTable(
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
     topic_id: integer('topic_id').notNull(),
     notified: boolean('notified').default(false).notNull(),
-    notified_to: bigintString('notified_to').array().notNull(),
+    notified_to: bigintString('notified_to')
+      .array()
+      .default(sql`'{}'`)
+      .notNull(),
     checked: boolean('checked').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
@@ -44,5 +48,9 @@ export const merits = pgTable(
       table.post_id,
       table.sender_uid,
     ),
+    index('merits_unchecked_idx')
+      .on(table.date)
+      .where(sql`${table.checked} = false`),
+    index('merits_updated_at_id_idx').on(table.updated_at, table.id),
   ],
 );

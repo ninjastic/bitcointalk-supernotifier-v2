@@ -31,11 +31,8 @@ export async function batchSaveTrackedBoards(
   return trackingResult(rows.length ? rows : undefined);
 }
 
-export async function findAllTrackedBoards(): Promise<TrackedBoardWithRelations[]> {
-  const rows = await db.query.trackedBoards.findMany({
-    with: { board: true, user: true },
-  });
-  return rows as TrackedBoardWithRelations[];
+export async function findAllTrackedBoards(): Promise<TrackedBoard[]> {
+  return db.select().from(trackedBoards);
 }
 
 export async function findOneTrackedBoard(

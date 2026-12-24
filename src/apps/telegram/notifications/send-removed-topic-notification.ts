@@ -3,8 +3,11 @@ import type { ModLog, Post } from '##/platform/db/types';
 
 import { buildRemovedTopicNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { setModLogNotified } from '##/domain/modlog/modlog';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import logger from '##/platform/logger';
 
 export async function sendRemovedTopicNotification({
@@ -28,9 +31,9 @@ export async function sendRemovedTopicNotification({
     { telegram_id: telegramId, topic_id: modLog.topic_id, message },
     'Removed Topic notification was sent',
   );
-  await setModLogNotified(modLog.id, telegramId);
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.modlog(modLog.id, telegramId),
     type: NotificationType.REMOVE_TOPIC,
     telegram_id: telegramId,
     metadata: {

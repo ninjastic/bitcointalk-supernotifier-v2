@@ -331,7 +331,6 @@ test('setupConversation preserves existing settings and runs DB calls in convers
     enable_modlogs: true,
     enable_auto_track_topics: true,
     enable_topics: true,
-    language: 'en',
   };
   const find = jest.spyOn(users, 'findUserByTelegramId').mockResolvedValue(existing as never);
   const update = jest.spyOn(users, 'updateUserByTelegramId').mockResolvedValue(existing as never);

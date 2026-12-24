@@ -3,8 +3,11 @@ import type { Post } from '##/platform/db/types';
 
 import { buildTrackedPhraseNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
-import { setPostNotified } from '##/domain/posts/posts';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
@@ -39,9 +42,9 @@ export async function sendTrackedPhraseNotification({
     { telegram_id: telegramId, post_id: post.post_id, message },
     'Tracked Phrase notification was sent',
   );
-  await setPostNotified(post.post_id, telegramId);
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.post(telegramId, post.post_id),
     type: NotificationType.TRACKED_PHRASE,
     telegram_id: telegramId,
     metadata: {

@@ -3,8 +3,11 @@ import type { RecipeMetadata } from '##/platform/queues/types';
 
 import { buildMentionNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
-import { setPostNotified } from '##/domain/posts/posts';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
@@ -38,10 +41,9 @@ export async function sendMentionNotification({
     'Mention notification was sent',
   );
 
-  await setPostNotified(post.post_id, user.telegram_id);
-
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.post(user.telegram_id, post.post_id),
     type: NotificationType.POST_MENTION,
     telegram_id: user.telegram_id,
     metadata: { post_id: post.post_id, history: false },

@@ -39,6 +39,7 @@ export const notifications = pgTable(
       .notNull()
       .references(() => users.telegram_id),
     type: notificationTypeEnum('type').notNull(),
+    dedupe_key: varchar('dedupe_key'),
     metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
@@ -47,32 +48,11 @@ export const notifications = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
-    index('notifications_type_telegram_id_idx').on(table.type, table.telegram_id),
-    index('notifications_type_telegram_author_idx').on(
-      table.type,
-      table.telegram_id,
-      sql`((${table.metadata} ->> 'author'::text))`,
-    ),
-    index('notifications_type_telegram_board_id_idx').on(
-      table.type,
-      table.telegram_id,
-      sql`((${table.metadata} ->> 'board_id'::text))`,
-    ),
-    index('notifications_type_telegram_phrase_idx').on(
-      table.type,
-      table.telegram_id,
-      sql`((${table.metadata} ->> 'phrase'::text))`,
-    ),
-    index('notifications_type_telegram_post_id_idx').on(
-      table.type,
-      table.telegram_id,
-      sql`((${table.metadata} ->> 'post_id'::text))`,
-    ),
-    index('notifications_type_telegram_topic_id_idx').on(
-      table.type,
-      table.telegram_id,
-      sql`((${table.metadata} ->> 'topic_id'::text))`,
-    ),
+    uniqueIndex('notifications_dedupe_key_idx')
+      .on(table.dedupe_key)
+      .where(sql`${table.dedupe_key} IS NOT NULL`),
+    index('notifications_telegram_id_idx').on(table.telegram_id),
+    index('notifications_type_idx').on(table.type),
   ],
 );
 

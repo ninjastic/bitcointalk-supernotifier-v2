@@ -100,7 +100,7 @@ export async function telegramTopicRegressions() {
     }
 
     // Opting in sets enable_topics without eagerly creating empty topics.
-    await pressButton(notificationsMenu, '🚫 Topic Organization Disabled', 901);
+    await pressButton(notificationsMenu, '🚫 Topic Organization', 901);
     assert.equal((await findUserByTelegramId('901')).enable_topics, true);
     assert.equal(await topicCount('901'), 0);
 
@@ -149,10 +149,10 @@ export async function telegramTopicRegressions() {
     assert.equal(await getTelegramTopicThread('901', 'mentions'), 12);
 
     // Toggling off delivers to General while preserving mappings; toggling back reuses thread 11.
-    await pressButton(notificationsMenu, '✅ Topic Organization Enabled', 901);
+    await pressButton(notificationsMenu, '✅ Topic Organization', 901);
     await sendRichTelegramMessage(bot, '901', 'general', meritJob());
     assert.equal(await topicCount('901'), 2);
-    await pressButton(notificationsMenu, '🚫 Topic Organization Disabled', 901);
+    await pressButton(notificationsMenu, '🚫 Topic Organization', 901);
     await sendRichTelegramMessage(bot, '901', 'reused', meritJob());
     assert.equal(created.length, 2);
 

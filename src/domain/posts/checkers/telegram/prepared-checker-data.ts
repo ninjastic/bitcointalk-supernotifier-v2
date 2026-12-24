@@ -1,11 +1,12 @@
-import type { TrackedBoardWithRelations } from '##/domain/tracking/tracked-boards';
-import type { TrackedPhraseWithUser } from '##/domain/tracking/tracked-phrases';
-import type { TrackedUserWithUser } from '##/domain/tracking/tracked-users';
+import type { BoardSummary } from '##/domain/posts/boards';
+import type { CheckerAdvancedMatch } from '##/domain/tracking/advanced-matches';
 import type {
-  AdvancedMatchWithRelations,
   Post,
+  TrackedBoard,
+  TrackedPhrase,
   TrackedTopic,
   TrackedTopicUser,
+  TrackedUser,
   User,
 } from '##/platform/db/types';
 import type { NotificationIgnoreIndex, PreparedPostMentionContent } from '##/platform/forum/utils';
@@ -13,31 +14,32 @@ import type { NotificationIgnoreIndex, PreparedPostMentionContent } from '##/pla
 export interface PreparedCheckerPost {
   post: Post;
   preparedMentionContent: PreparedPostMentionContent;
+  contentLower: string;
 }
 
 export interface PreparedTrackedPhrase {
-  trackedPhrase: TrackedPhraseWithUser;
+  trackedPhrase: TrackedPhrase;
+  phraseLower: string;
   expression: RegExp;
 }
 
 export interface PreparedAdvancedMatch {
-  advancedMatch: AdvancedMatchWithRelations;
+  advancedMatch: CheckerAdvancedMatch;
   titleExpression: RegExp | null;
   contentExpression: RegExp | null;
+  authorsLower: Set<string> | null;
+  boardIds: Set<number> | null;
+  topicIds: Set<number> | null;
 }
 
-export interface PreparedTrackedTopicContext {
-  trackedTopicsByTopicId: Map<number, TrackedTopic>;
+export interface CheckerContext {
   usersByTelegramId: Map<string, User>;
+  mentionUsers: User[];
+  autoTrackUsersByUid: Map<number, User[]>;
+  boardsById: Map<number, BoardSummary>;
+  ignoreIndex: NotificationIgnoreIndex;
+  trackedTopicsByTopicId: Map<number, TrackedTopic>;
   trackedTopicUsersByKey: Map<string, TrackedTopicUser[]>;
-  ignoredIndex: NotificationIgnoreIndex;
-}
-
-export interface PreparedTrackedUserContext {
-  trackedUsersByUsername: Map<string, TrackedUserWithUser[]>;
-}
-
-export interface PreparedTrackedBoardContext {
-  trackedBoardsByBoardId: Map<number, TrackedBoardWithRelations[]>;
-  ignoredIndex: NotificationIgnoreIndex;
+  trackedUsersByUsername: Map<string, TrackedUser[]>;
+  trackedBoardsByBoardId: Map<number, TrackedBoard[]>;
 }

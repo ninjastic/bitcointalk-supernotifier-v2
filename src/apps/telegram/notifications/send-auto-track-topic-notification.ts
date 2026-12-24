@@ -6,7 +6,11 @@ import { trackingRequestKey } from '../callbacks/handle-track-topic-replies';
 
 import { buildAutoTrackTopicNotificationMessage } from '##/apps/telegram/messages/notificationMessages';
 import { type DeliveryJob, sendRichTelegramMessage } from '##/apps/telegram/send';
-import { createNotification, NotificationType } from '##/domain/notifications/notifications';
+import {
+  createNotification,
+  notificationDedupeKey,
+  NotificationType,
+} from '##/domain/notifications/notifications';
 import { cache } from '##/platform/cache/cache';
 import logger from '##/platform/logger';
 
@@ -36,6 +40,7 @@ export async function sendAutoTrackTopicNotification({
 
   await createNotification({
     id: sentMessage.notificationId,
+    dedupe_key: notificationDedupeKey.post(telegramId, topic.post_id),
     type: NotificationType.AUTO_TRACK_TOPIC_REQUEST,
     telegram_id: telegramId,
     metadata: {

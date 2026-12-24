@@ -1,11 +1,6 @@
-import type { SQL } from 'drizzle-orm';
-import type {
-  Notification,
-  NotificationByType,
-  NotificationMetadataByType,
-} from '##/platform/db/types';
+import type { NotificationByType, NotificationMetadataByType } from '##/platform/db/types';
 
-import { and, eq, or, sql } from 'drizzle-orm';
+import { eq, inArray, or, sql } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { notifications } from '##/platform/db/schema';
@@ -39,98 +34,92 @@ export type {
   TrackedUserNotification,
 } from '##/platform/db/types';
 
-export const ALLOWED_NOTIFICATION_METADATA_KEYS = new Set([
-  'post_id',
-  'history',
-  'merit_id',
-  'board_id',
-  'author',
-  'phrase',
-  'advanced_match_id',
-  'topic_id',
-  'user_id',
-  'posts_removed_count',
-]);
-
-export function buildMetadataPredicates(metadata: Record<string, unknown>): SQL[] {
-  const predicates: SQL[] = [];
-
-  for (const [key, value] of Object.entries(metadata)) {
-    if (!ALLOWED_NOTIFICATION_METADATA_KEYS.has(key)) {
-      throw new Error(`Invalid notification metadata key: ${key}`);
-    }
-    predicates.push(sql`${notifications.metadata}->>'${sql.raw(key)}' = ${String(value)}`);
-  }
-
-  return predicates;
-}
+export const notificationDedupeKey = {
+  post: (telegramId: string, postId: number) => `post-${telegramId}-${postId}`,
+  merit: (telegramId: string, meritId: string) => `merit-${telegramId}-${meritId}`,
+  modlog: (modlogId: string, telegramId: string) => `modlog-${modlogId}-${telegramId}`,
+};
 
 export interface CreateNotificationInput<T extends NotificationType = NotificationType> {
   id?: string;
   type: T;
+  dedupe_key?: string | null;
   telegram_id: string;
   metadata: NotificationMetadataByType[T];
-}
-
-export interface FindNotificationConditions<T extends NotificationType = NotificationType> {
-  type: T;
-  telegram_id: string;
-  metadata: Partial<Record<string, string | number | boolean>>;
 }
 
 export async function createNotification<T extends NotificationType>(
   data: CreateNotificationInput<T>,
 ): Promise<NotificationByType[T]> {
+  const dedupeKey = data.dedupe_key ?? null;
   const insert = db.insert(notifications).values({
     id: data.id,
     type: data.type,
+    dedupe_key: dedupeKey,
     telegram_id: data.telegram_id,
     metadata: data.metadata as unknown as Record<string, unknown>,
   });
   // A worker can lose its connection after the insert has committed.
-  const [created] = await (
-    data.id ? insert.onConflictDoNothing({ target: notifications.id }) : insert
-  ).returning();
+  const hasConflictTarget = Boolean(data.id || dedupeKey);
+  const [created] = await (hasConflictTarget ? insert.onConflictDoNothing() : insert).returning();
   if (created) return created as unknown as NotificationByType[T];
-  const [previous] = await db.select().from(notifications).where(eq(notifications.id, data.id!));
+
+  const lookups = [];
+  if (data.id) lookups.push(eq(notifications.id, data.id));
+  if (dedupeKey) lookups.push(eq(notifications.dedupe_key, dedupeKey));
+  const [previous] = await db
+    .select()
+    .from(notifications)
+    .where(lookups.length === 1 ? lookups[0] : or(...lookups))
+    .limit(1);
   return previous as unknown as NotificationByType[T];
 }
 
-export async function findOneNotification<T extends NotificationType>(
-  conditions: FindNotificationConditions<T>,
-): Promise<NotificationByType[T] | undefined> {
-  const predicates: SQL[] = [
-    eq(notifications.type, conditions.type),
-    eq(notifications.telegram_id, conditions.telegram_id),
-    ...buildMetadataPredicates(conditions.metadata),
-  ];
+const DEDUPE_LOOKUP_CHUNK_SIZE = 500;
 
-  const rows = await db
-    .select()
-    .from(notifications)
-    .where(and(...predicates))
-    .limit(1);
+export async function findExistingNotificationKeys(dedupeKeys: string[]): Promise<Set<string>> {
+  const uniqueKeys = Array.from(new Set(dedupeKeys));
+  if (!uniqueKeys.length) return new Set();
 
-  return rows[0] as unknown as NotificationByType[T] | undefined;
+  const existing = new Set<string>();
+  for (let i = 0; i < uniqueKeys.length; i += DEDUPE_LOOKUP_CHUNK_SIZE) {
+    const chunk = uniqueKeys.slice(i, i + DEDUPE_LOOKUP_CHUNK_SIZE);
+    const rows = await db
+      .select({ dedupe_key: notifications.dedupe_key })
+      .from(notifications)
+      .where(inArray(notifications.dedupe_key, chunk));
+
+    for (const row of rows) {
+      if (row.dedupe_key) existing.add(row.dedupe_key);
+    }
+  }
+
+  return existing;
 }
 
-export async function findManyNotificationsByTelegramAndPostId(
-  conditionsList: Array<{ telegram_id: string; post_id: number }>,
-): Promise<Notification[]> {
-  if (!conditionsList.length) return [];
-
-  const orClauses = conditionsList.map(
-    (conditions) =>
-      and(
-        eq(notifications.telegram_id, conditions.telegram_id),
-        sql`${notifications.metadata}->>'post_id' = ${String(conditions.post_id)}`,
-      )!,
-  );
-
+export async function getNotificationCounts(): Promise<{
+  mentions: number;
+  merits: number;
+  total: number;
+}> {
   const rows = await db
-    .select()
+    .select({
+      type: notifications.type,
+      count: sql<number>`count(*)::int`,
+    })
     .from(notifications)
-    .where(or(...orClauses));
+    .groupBy(notifications.type);
 
-  return rows as unknown as Notification[];
+  let mentions = 0;
+  let merits = 0;
+
+  for (const row of rows) {
+    if (row.type === NotificationType.MERIT) {
+      merits += row.count;
+    } else {
+      mentions += row.count;
+    }
+  }
+
+  return { mentions, merits, total: mentions + merits };
 }

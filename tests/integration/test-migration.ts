@@ -71,6 +71,19 @@ async function testMigration(postgres: string) {
       INSERT INTO boards (board_id, name) VALUES (1, 'Test');
       INSERT INTO advanced_matches (telegram_id) VALUES (42);
       INSERT INTO advanced_match_boards (advanced_match_id, board_id) SELECT id, 1 FROM advanced_matches;
+      INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, boards, notified_to)
+      VALUES (1, 1, 'Legacy OP', 'Author', 10, 'Text', now(), '{}', '{}');
+      INSERT INTO tracked_topics (topic_id, post_id, tracking) VALUES (1, 1, '{42}');
+      INSERT INTO tracked_topics_users (tracked_topic_id, telegram_id, username, created_at)
+      VALUES
+        (1, 42, 'Alice', '2025-01-01'),
+        (1, 42, ' alice ', '2025-01-02');
+      INSERT INTO posts_versions (post_id, new_content) VALUES (1, 'Legacy edit');
+      INSERT INTO notifications (telegram_id, type, metadata, created_at)
+      VALUES
+        (42, 'post_mention', '{"post_id": 1, "history": false}', now() - interval '1 day'),
+        (42, 'post_mention', '{"post_id": 1, "history": false}', now() - interval '30 days'),
+        (42, 'merit', '{"post_id": 1, "merit_id": "m-legacy"}', now() - interval '1 day');
     `,
     },
   );
@@ -110,10 +123,47 @@ async function testMigration(postgres: string) {
       ['Bitcoin'],
     );
     const existingUser = await db.query.users.findFirst();
-    assert.equal(existingUser.enable_legacy_notifications, false);
     assert.equal(existingUser.enable_topics, false);
-    const match = await db.query.advancedMatches.findFirst({ with: { boards: true } });
-    assert.equal(match.boards[0].name, null);
+    const topicUsers = await db.query.trackedTopicsUsers.findMany();
+    assert.deepEqual(
+      topicUsers.map((row) => row.username),
+      ['Alice'],
+    );
+    const legacyAddresses = await pool.query<{ oid: string | null }>(
+      "SELECT to_regclass('public.addresses') AS oid",
+    );
+    assert.equal(legacyAddresses.rows[0].oid, null);
+    const droppedCols = await pool.query<{ field: string }>(`
+      SELECT table_name || '.' || column_name AS field
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND (
+          (table_name = 'users' AND column_name IN ('enable_legacy_notifications', 'language'))
+          OR (table_name = 'advanced_match_boards' AND column_name = 'name')
+        )
+    `);
+    assert.equal(droppedCols.rowCount, 0);
+    const legacyVersions = await pool.query<{ checked: boolean }>(
+      'SELECT checked FROM posts_versions WHERE post_id = 1',
+    );
+    assert.equal(legacyVersions.rows[0].checked, true);
+    const [insertedVersion] = await pool
+      .query<{ checked: boolean }>(
+        "INSERT INTO posts_versions (post_id, new_content) VALUES (1, 'New edit') RETURNING checked",
+      )
+      .then((res) => res.rows);
+    assert.equal(insertedVersion.checked, false);
+    const backfilledKeys = await pool.query<{ dedupe_key: string | null }>(
+      'SELECT dedupe_key FROM notifications ORDER BY created_at DESC, type',
+    );
+    assert.deepEqual(
+      backfilledKeys.rows
+        .map((row) => row.dedupe_key)
+        .toSorted((a, b) => String(a).localeCompare(String(b))),
+      ['merit-42-m-legacy', null, 'post-42-1'].toSorted((a, b) =>
+        String(a).localeCompare(String(b)),
+      ),
+    );
 
     await pool.query(`
       INSERT INTO posts (post_id, topic_id, title, author, author_uid, content, date, boards, notified_to, updated_at)
@@ -172,13 +222,10 @@ async function testMigration(postgres: string) {
       await pipeline.execute(true);
       await es.indices.refresh();
       assert.equal((await es.count({ index: 'merits' })).count, 4);
-      await pool.query("UPDATE merits SET updated_at=now(), notified_to='{44,45}'");
+      await pool.query('UPDATE merits SET updated_at=now(), amount=2');
       await pipeline.execute();
       await es.indices.refresh();
-      assert.equal(
-        (await es.count({ index: 'merits', query: { term: { notification_count: 2 } } })).count,
-        4,
-      );
+      assert.equal((await es.count({ index: 'merits', query: { term: { amount: 2 } } })).count, 4);
       await pool.query(`
         INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date,boards,notified_to)
         SELECT n,n,'Test topic','Fixture',98,'Test',now(),'{}','{}' FROM generate_series(91,93) n;
@@ -191,9 +238,8 @@ async function testMigration(postgres: string) {
         await sync.execute();
       }
       await es.indices.refresh();
-      for (const index of ['topics_v2', 'posts_v3']) {
-        assert.equal((await es.count({ index })).count, 4);
-      }
+      assert.equal((await es.count({ index: 'topics_v2' })).count, 4);
+      assert.equal((await es.count({ index: 'posts_v3' })).count, 5);
       await es.indices.deleteAlias({ index: 'posts_v3', name: 'posts' });
       const failed = await fetch(base + '/users/unknown', { signal: AbortSignal.timeout(5000) });
       assert.equal(failed.status, 500);

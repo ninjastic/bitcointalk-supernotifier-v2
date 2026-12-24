@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { CHECKER_ADVANCED_MATCHES_CACHE } from '##/domain/tracking/advanced-matches';
 import { TRACKED_PHRASES_CACHE } from '##/domain/tracking/tracked-phrases';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
@@ -12,13 +13,6 @@ export async function hardResetUser(telegramId: string): Promise<void> {
     await tx.execute(sql`DELETE FROM telegram_topics WHERE telegram_id = ${telegramId}`);
     await tx.execute(sql`DELETE FROM notification_apikeys WHERE telegram_id = ${telegramId}`);
     await tx.execute(sql`DELETE FROM notifications WHERE telegram_id = ${telegramId}`);
-    for (const table of ['posts', 'posts_history', 'merits', 'modlog']) {
-      await tx.execute(sql`
-        UPDATE ${sql.identifier(table)}
-        SET notified_to = array_remove(notified_to, ${telegramId}::bigint)
-        WHERE notified_to @> ARRAY[${telegramId}::bigint]
-      `);
-    }
     await tx.execute(sql`DELETE FROM tracked_topics_users WHERE telegram_id = ${telegramId}`);
     await tx.execute(sql`DELETE FROM tracked_users WHERE telegram_id = ${telegramId}`);
     await tx.execute(sql`DELETE FROM tracked_phrases WHERE telegram_id = ${telegramId}`);
@@ -43,13 +37,11 @@ export async function hardResetUser(telegramId: string): Promise<void> {
       UPDATE users SET
         username = NULL,
         alternative_usernames = '{}',
-        language = 'en',
         user_id = NULL,
         enable_topics = FALSE,
         enable_mentions = FALSE,
         enable_merits = FALSE,
         enable_modlogs = FALSE,
-        enable_legacy_notifications = FALSE,
         enable_auto_track_topics = FALSE,
         enable_only_direct_mentions = FALSE,
         enable_ignore_nested_quotes = FALSE,
@@ -61,7 +53,7 @@ export async function hardResetUser(telegramId: string): Promise<void> {
   });
 
   await Promise.all([
-    cache.invalidate('advancedMatches'),
+    cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE),
     cache.invalidate(TRACKED_PHRASES_CACHE),
     cache.invalidate(`meritCount:${telegramId}`),
     cache.invalidate(`${telegramId}:minTrackedBoardAuthorPostCount`),

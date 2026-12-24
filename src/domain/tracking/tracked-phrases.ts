@@ -1,5 +1,5 @@
 import { trackingResult, type TrackingResult } from './tracking-result';
-import type { TrackedPhrase, User } from '##/platform/db/types';
+import type { TrackedPhrase } from '##/platform/db/types';
 
 import { and, eq } from 'drizzle-orm';
 
@@ -7,10 +7,8 @@ import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { trackedPhrases } from '##/platform/db/schema';
 
-// Ignore pre-migration caches that can still contain duplicate subscriptions.
-export const TRACKED_PHRASES_CACHE = 'trackedPhrases:v2';
-
-export type TrackedPhraseWithUser = TrackedPhrase & { user?: User | null };
+// Ignore pre-migration caches that stored embedded user snapshots or duplicates.
+export const TRACKED_PHRASES_CACHE = 'trackedPhrases:v3';
 
 export interface FindTrackedPhraseConditions {
   id?: string;
@@ -34,18 +32,11 @@ export async function findTrackedPhrases(
   return predicates.length ? query.where(and(...predicates)) : query;
 }
 
-export async function findAllTrackedPhrasesWithUsers(): Promise<TrackedPhraseWithUser[]> {
-  const rows = await db.query.trackedPhrases.findMany({
-    with: { user: true },
-  });
-  return rows as TrackedPhraseWithUser[];
-}
-
-export async function getTrackedPhrases(): Promise<TrackedPhraseWithUser[]> {
-  const cached = await cache.recover<TrackedPhraseWithUser[]>(TRACKED_PHRASES_CACHE);
+export async function getTrackedPhrases(): Promise<TrackedPhrase[]> {
+  const cached = await cache.recover<TrackedPhrase[]>(TRACKED_PHRASES_CACHE);
   if (cached) return cached;
 
-  const rows = await findAllTrackedPhrasesWithUsers();
+  const rows = await findTrackedPhrases({});
   await cache.save(TRACKED_PHRASES_CACHE, rows);
   return rows;
 }

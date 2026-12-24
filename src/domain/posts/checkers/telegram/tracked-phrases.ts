@@ -1,49 +1,49 @@
-import type { IgnoredBoard, IgnoredTopic, IgnoredUser, Post } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import { createNotificationIgnoreIndex, shouldNotifyUserWithIndex } from '##/platform/forum/utils';
+import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
-import type { PreparedTrackedPhrase } from './prepared-checker-data';
+import type {
+  CheckerContext,
+  PreparedCheckerPost,
+  PreparedTrackedPhrase,
+} from './prepared-checker-data';
 
 type Result = NotificationResult<RecipeMetadata['sendPhraseTrackingNotification']>;
 
 interface Params {
-  posts: Post[];
+  posts: PreparedCheckerPost[];
   trackedPhrases: PreparedTrackedPhrase[];
-  ignoredUsers: IgnoredUser[];
-  ignoredTopics: IgnoredTopic[];
-  ignoredBoards: IgnoredBoard[];
+  context: CheckerContext;
 }
 
-const isPhraseInPost = (post: Post, phraseRegex: RegExp): boolean =>
-  post.content.match(phraseRegex) !== null;
-
 function processPost(
-  post: Post,
+  preparedPost: PreparedCheckerPost,
   trackedPhrases: PreparedTrackedPhrase[],
-  ignoredIndex: ReturnType<typeof createNotificationIgnoreIndex>,
+  context: CheckerContext,
 ): Result[] {
   const data: Result[] = [];
+  const { post, contentLower } = preparedPost;
 
-  for (const trackedPhrase of trackedPhrases) {
+  for (const prepared of trackedPhrases) {
     try {
-      const user = trackedPhrase.trackedPhrase.user;
-      if (!user) continue;
+      if (!contentLower.includes(prepared.phraseLower)) continue;
+      if (!prepared.expression.test(post.content)) continue;
 
-      if (!isPhraseInPost(post, trackedPhrase.expression)) continue;
-      if (!shouldNotifyUserWithIndex(post, user, ignoredIndex)) continue;
+      const user = context.usersByTelegramId.get(prepared.trackedPhrase.telegram_id);
+      if (!user) continue;
+      if (!shouldNotifyUserWithIndex(post, user, context.ignoreIndex)) continue;
 
       data.push({
         userId: user.id,
         type: NotificationType.TRACKED_PHRASE,
-        metadata: { post, user, trackedPhrase: trackedPhrase.trackedPhrase },
+        metadata: { post, user, trackedPhrase: prepared.trackedPhrase },
       });
     } catch (error) {
       logger.error(
-        { error, postId: post.post_id, telegramId: trackedPhrase.trackedPhrase.user?.telegram_id },
-        `Error processing user ${trackedPhrase.trackedPhrase.user?.telegram_id} for post ${post.post_id}`,
+        { error, postId: post.post_id, telegramId: prepared.trackedPhrase.telegram_id },
+        `Error processing user ${prepared.trackedPhrase.telegram_id} for post ${post.post_id}`,
       );
     }
   }
@@ -51,21 +51,21 @@ function processPost(
   return data;
 }
 
-export async function telegramTrackedPhrasesChecker({
+export function telegramTrackedPhrasesChecker({
   posts,
   trackedPhrases,
-  ignoredUsers,
-  ignoredTopics,
-  ignoredBoards,
-}: Params): Promise<Result[]> {
+  context,
+}: Params): Result[] {
   const data: Result[] = [];
-  const ignoredIndex = createNotificationIgnoreIndex(ignoredUsers, ignoredTopics, ignoredBoards);
 
   for (const post of posts) {
     try {
-      data.push(...processPost(post, trackedPhrases, ignoredIndex));
+      data.push(...processPost(post, trackedPhrases, context));
     } catch (error) {
-      logger.error({ error, postId: post.post_id }, `Error processing post ${post.post_id}`);
+      logger.error(
+        { error, postId: post.post.post_id },
+        `Error processing post ${post.post.post_id}`,
+      );
     }
   }
 

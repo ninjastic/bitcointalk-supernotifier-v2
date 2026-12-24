@@ -1,4 +1,18 @@
-import type { AdvancedMatchWithRelations } from '##/platform/db/types';
+import type {
+  AdvancedMatch,
+  AdvancedMatchAuthor,
+  AdvancedMatchBoard,
+  AdvancedMatchTopic,
+  AdvancedMatchWithRelations,
+} from '##/platform/db/types';
+
+export const CHECKER_ADVANCED_MATCHES_CACHE = 'advancedMatches:checker:v1';
+
+export type CheckerAdvancedMatch = AdvancedMatch & {
+  authors: AdvancedMatchAuthor[];
+  boards: AdvancedMatchBoard[];
+  topics: AdvancedMatchTopic[];
+};
 
 import { and, asc, eq } from 'drizzle-orm';
 
@@ -85,12 +99,20 @@ export async function findAdvancedMatches(
   return rows as AdvancedMatchWithRelations[];
 }
 
-export async function findAllAdvancedMatches(): Promise<AdvancedMatchWithRelations[]> {
+export async function getCheckerAdvancedMatches(): Promise<CheckerAdvancedMatch[]> {
+  const cached = await cache.recover<CheckerAdvancedMatch[]>(CHECKER_ADVANCED_MATCHES_CACHE);
+  if (cached) return cached;
+
   const rows = await db.query.advancedMatches.findMany({
-    with: FULL_RELATIONS,
+    with: {
+      authors: true,
+      boards: true,
+      topics: true,
+    },
     orderBy: [asc(advancedMatches.created_at)],
   });
-  return rows as AdvancedMatchWithRelations[];
+  await cache.save(CHECKER_ADVANCED_MATCHES_CACHE, rows);
+  return rows as CheckerAdvancedMatch[];
 }
 
 export async function findOneAdvancedMatch(
@@ -101,15 +123,6 @@ export async function findOneAdvancedMatch(
     with: FULL_RELATIONS,
   });
   return row as AdvancedMatchWithRelations | undefined;
-}
-
-export async function getAdvancedMatches(): Promise<AdvancedMatchWithRelations[]> {
-  const cached = await cache.recover<AdvancedMatchWithRelations[]>('advancedMatches');
-  if (cached) return cached;
-
-  const rows = await findAllAdvancedMatches();
-  await cache.save('advancedMatches', rows);
-  return rows;
 }
 
 export async function findAdvancedMatchById(
@@ -200,7 +213,7 @@ export async function createAdvancedMatch(
     return inserted.id;
   });
 
-  await cache.invalidate('advancedMatches');
+  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
   await cache.invalidate(`advancedMatches:${data.telegram_id}`);
 
   const fullMatch = await findOneAdvancedMatch({ id: createdId });
@@ -267,7 +280,7 @@ export async function updateAdvancedMatch(
     }
   });
 
-  await cache.invalidate('advancedMatches');
+  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
   await cache.invalidate(`advancedMatches:id:${id}`);
   await cache.invalidate(`advancedMatches:${telegramId}`);
 
@@ -289,7 +302,7 @@ export async function removeAdvancedMatch(
     .delete(advancedMatches)
     .where(and(eq(advancedMatches.id, id), eq(advancedMatches.telegram_id, telegramId)));
 
-  await cache.invalidate('advancedMatches');
+  await cache.invalidate(CHECKER_ADVANCED_MATCHES_CACHE);
   await cache.invalidate(`advancedMatches:id:${id}`);
   await cache.invalidate(`advancedMatches:${telegramId}`);
 

@@ -12,7 +12,6 @@ import { SyncMeritsPipeline } from './pipelines/sync-merits';
 import { SyncModlogPipeline } from './pipelines/sync-modlog';
 import { SyncPostsPipeline } from './pipelines/sync-posts';
 import { SyncPostsAddressesPipeline } from './pipelines/sync-posts-addresses';
-import { SyncPostsHistoryPipeline } from './pipelines/sync-posts-history';
 import { SyncPostsVersionsPipeline } from './pipelines/sync-posts-versions';
 import { SyncTopicsPipeline } from './pipelines/sync-topics';
 
@@ -48,7 +47,6 @@ async function syncAll() {
   const syncMeritsPipeline = new SyncMeritsPipeline(db, esClient);
   const syncModlogPipeline = new SyncModlogPipeline(db, esClient);
   const syncTopicsPipeline = new SyncTopicsPipeline(db, esClient);
-  const syncPostsHistoryPipeline = new SyncPostsHistoryPipeline(db, esClient);
   const syncPostsAddressesPipeline = new SyncPostsAddressesPipeline(db, esClient);
   const syncBoardsPipeline = new SyncBoardsPipeline(db, esClient);
 
@@ -79,7 +77,6 @@ async function syncAll() {
     await syncMeritsPipeline.execute();
     await syncModlogPipeline.execute();
     await syncTopicsPipeline.execute();
-    await syncPostsHistoryPipeline.execute();
     await syncPostsAddressesPipeline.execute();
     await syncBoardsPipeline.execute();
 

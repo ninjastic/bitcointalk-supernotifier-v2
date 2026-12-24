@@ -1,38 +1,38 @@
-import type { Post, User } from '##/platform/db/types';
+import type { Post } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
+import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
-import type { PreparedTrackedUserContext } from './prepared-checker-data';
+import type { CheckerContext } from './prepared-checker-data';
 
 type Result = NotificationResult<RecipeMetadata['sendTrackedUserNotification']>;
 
 interface Params {
   posts: Post[];
-  context: PreparedTrackedUserContext;
+  context: CheckerContext;
 }
 
-function shouldNotifyUser(post: Post, user: User): boolean {
-  const isSameUsername = user.username && post.author.toLowerCase() === user.username.toLowerCase();
-  const isSameUid = user.user_id && post.author_uid === user.user_id;
-  const isAlreadyNotified = post.notified_to.includes(user.telegram_id);
-  const isUserBlocked = user.blocked;
-
-  return !(isSameUsername || isSameUid || isAlreadyNotified || isUserBlocked);
-}
-
-function processPost(post: Post, context: PreparedTrackedUserContext): Result[] {
+function processPost(post: Post, context: CheckerContext): Result[] {
   const data: Result[] = [];
   const trackedUsersWithMatchingPosts =
     context.trackedUsersByUsername.get(post.author.toLowerCase()) ?? [];
 
   for (const trackedUser of trackedUsersWithMatchingPosts) {
     try {
-      const user = trackedUser.user;
-      if (!user) continue;
       if (trackedUser.only_topics) continue;
-      if (!shouldNotifyUser(post, user)) continue;
+      const user = context.usersByTelegramId.get(trackedUser.telegram_id);
+      if (!user) continue;
+      if (
+        !shouldNotifyUserWithIndex(post, user, context.ignoreIndex, {
+          checkIgnoredAuthor: false,
+          checkIgnoredTopic: false,
+          checkIgnoredBoard: false,
+        })
+      ) {
+        continue;
+      }
 
       data.push({
         userId: user.id,
@@ -41,8 +41,8 @@ function processPost(post: Post, context: PreparedTrackedUserContext): Result[] 
       });
     } catch (error) {
       logger.error(
-        { error, postId: post.post_id, telegramId: trackedUser.user?.telegram_id },
-        `Error processing user ${trackedUser.user?.telegram_id} for post ${post.post_id}`,
+        { error, postId: post.post_id, telegramId: trackedUser.telegram_id },
+        `Error processing user ${trackedUser.telegram_id} for post ${post.post_id}`,
       );
     }
   }
@@ -50,7 +50,7 @@ function processPost(post: Post, context: PreparedTrackedUserContext): Result[] 
   return data;
 }
 
-export async function telegramTrackedUsersChecker({ posts, context }: Params): Promise<Result[]> {
+export function telegramTrackedUsersChecker({ posts, context }: Params): Result[] {
   const data: Result[] = [];
 
   for (const post of posts) {

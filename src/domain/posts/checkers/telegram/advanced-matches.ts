@@ -1,45 +1,39 @@
-import type { IgnoredBoard, IgnoredTopic, IgnoredUser, Post } from '##/platform/db/types';
+import type { AdvancedMatchWithRelations, Post } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata } from '##/platform/queues/types';
 
 import { NotificationType } from '##/domain/notifications/notifications';
-import { createNotificationIgnoreIndex, shouldNotifyUserWithIndex } from '##/platform/forum/utils';
+import { shouldNotifyUserWithIndex } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
-import type { PreparedAdvancedMatch } from './prepared-checker-data';
+import type { CheckerContext, PreparedAdvancedMatch } from './prepared-checker-data';
 
 type Result = NotificationResult<RecipeMetadata['sendAdvancedMatchNotification']>;
 
 interface Params {
   posts: Post[];
   advancedMatches: PreparedAdvancedMatch[];
-  ignoredUsers: IgnoredUser[];
-  ignoredTopics: IgnoredTopic[];
-  ignoredBoards: IgnoredBoard[];
-}
-
-function matchesRegex(value: string, expression: RegExp | null): boolean {
-  if (!expression) return true;
-  return expression.test(value);
+  context: CheckerContext;
 }
 
 function isAdvancedMatchInPost(post: Post, prepared: PreparedAdvancedMatch): boolean {
-  const { advancedMatch } = prepared;
-
-  if (!matchesRegex(post.title, prepared.titleExpression)) return false;
-  if (!matchesRegex(post.content, prepared.contentExpression)) return false;
-
-  if (advancedMatch.authors?.length) {
-    if (!advancedMatch.authors.some((a) => post.author.toLowerCase() === a.author.toLowerCase())) {
-      return false;
-    }
+  if (prepared.boardIds && (post.board_id === null || !prepared.boardIds.has(post.board_id))) {
+    return false;
   }
 
-  if (advancedMatch.boards?.length) {
-    if (!advancedMatch.boards.some((b) => post.board_id === b.board_id)) return false;
+  if (prepared.topicIds && !prepared.topicIds.has(post.topic_id)) {
+    return false;
   }
 
-  if (advancedMatch.topics?.length) {
-    if (!advancedMatch.topics.some((t) => post.topic_id === t.topic_id)) return false;
+  if (prepared.authorsLower && !prepared.authorsLower.has(post.author.toLowerCase())) {
+    return false;
+  }
+
+  if (prepared.titleExpression && !prepared.titleExpression.test(post.title)) {
+    return false;
+  }
+
+  if (prepared.contentExpression && !prepared.contentExpression.test(post.content)) {
+    return false;
   }
 
   return true;
@@ -48,26 +42,35 @@ function isAdvancedMatchInPost(post: Post, prepared: PreparedAdvancedMatch): boo
 function processPost(
   post: Post,
   advancedMatches: PreparedAdvancedMatch[],
-  ignoredIndex: ReturnType<typeof createNotificationIgnoreIndex>,
+  context: CheckerContext,
 ): Result[] {
   const data: Result[] = [];
 
   for (const prepared of advancedMatches) {
     try {
-      const user = prepared.advancedMatch.user;
-      if (!user) continue;
-
       if (!isAdvancedMatchInPost(post, prepared)) continue;
-      if (!shouldNotifyUserWithIndex(post, user, ignoredIndex)) continue;
+
+      const user = context.usersByTelegramId.get(prepared.advancedMatch.telegram_id);
+      if (!user) continue;
+      if (!shouldNotifyUserWithIndex(post, user, context.ignoreIndex)) continue;
+
+      const hydratedMatch: AdvancedMatchWithRelations = {
+        ...prepared.advancedMatch,
+        boards: prepared.advancedMatch.boards.map((board) => ({
+          ...board,
+          board: (context.boardsById.get(board.board_id) ??
+            null) as AdvancedMatchWithRelations['boards'][number]['board'],
+        })),
+      };
 
       data.push({
         userId: user.id,
         type: NotificationType.ADVANCED_MATCH,
-        metadata: { post, user, advancedMatch: prepared.advancedMatch },
+        metadata: { post, user, advancedMatch: hydratedMatch },
       });
     } catch (error) {
       logger.error(
-        { error, postId: post.post_id, telegramId: prepared.advancedMatch.user?.telegram_id },
+        { error, postId: post.post_id, telegramId: prepared.advancedMatch.telegram_id },
         `Error processing advanced match ${prepared.advancedMatch.id} for post ${post.post_id}`,
       );
     }
@@ -76,19 +79,16 @@ function processPost(
   return data;
 }
 
-export async function telegramAdvancedMatchesChecker({
+export function telegramAdvancedMatchesChecker({
   posts,
   advancedMatches,
-  ignoredUsers,
-  ignoredTopics,
-  ignoredBoards,
-}: Params): Promise<Result[]> {
+  context,
+}: Params): Result[] {
   const data: Result[] = [];
-  const ignoredIndex = createNotificationIgnoreIndex(ignoredUsers, ignoredTopics, ignoredBoards);
 
   for (const post of posts) {
     try {
-      data.push(...processPost(post, advancedMatches, ignoredIndex));
+      data.push(...processPost(post, advancedMatches, context));
     } catch (error) {
       logger.error({ error, postId: post.post_id }, `Error processing post ${post.post_id}`);
     }
