@@ -84,6 +84,7 @@ export function createRealtimeHub(options: CreateRealtimeHubOptions = {}): Realt
   let queueEvents: QueueEvents[] = [];
   let pollInFlight = false;
   let closing = false;
+  let errorTailer: ReturnType<typeof defaultCreateLogTailer> | null = null;
 
   const MAX_SEEN_IDS = 500;
   let lastCursor: string | undefined;
@@ -222,11 +223,19 @@ export function createRealtimeHub(options: CreateRealtimeHubOptions = {}): Realt
       }, heartbeatMs);
       heartbeatTimer.unref?.();
     }
+    errorTailer ??= deps.createLogTailer({
+      logsDir: options.logsDir,
+      onEntry: (entry) => {
+        if (entry.level >= 50) broadcast('log_error', { time: entry.time });
+      },
+    });
     startQueueEvents();
   };
 
   const stopPollingIfIdle = () => {
     if (clients.size > 0) return;
+    errorTailer?.close();
+    errorTailer = null;
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -347,6 +356,8 @@ export function createRealtimeHub(options: CreateRealtimeHubOptions = {}): Realt
 
   const close = async () => {
     closing = true;
+    errorTailer?.close();
+    errorTailer = null;
     for (const cleanup of Array.from(activeLogStreams)) {
       cleanup();
     }

@@ -100,11 +100,20 @@ export const notificationsQuerySchema = z.object({
   limit: optionalIntSchema(50),
   offset: optionalIntSchema(0),
   type: optionalBlankable(notificationTypeSchema),
+  types: optionalBlankable(
+    z
+      .string()
+      .transform((v) => v.split(','))
+      .pipe(z.array(notificationTypeSchema).max(notificationTypeEnum.enumValues.length)),
+  ),
+  telegramId: optionalBlankable(telegramIdSchema),
   postId: optionalBlankable(positivePgIntSchema),
   user: optionalTrimmedStringSchema,
   since: optionalDateSchema,
   until: optionalDateSchema,
 });
+
+export const previewQuerySchema = z.object({ meritId: z.string().uuid().optional() });
 
 export const recentPostsQuerySchema = z.object({
   limit: optionalIntSchema(30),
@@ -129,6 +138,7 @@ export const explainMeritQuerySchema = z
 export const queueJobsQuerySchema = z.object({
   state: queueStateSchema.default('failed'),
   start: optionalIntSchema(0),
+  scan: optionalIntSchema(0),
   limit: optionalIntSchema(50),
   search: optionalTrimmedStringSchema,
 });
@@ -156,6 +166,7 @@ export const usersQuerySchema = z.object({
 });
 
 export const outboxQuerySchema = z.object({
+  offset: optionalIntSchema(0),
   limit: optionalIntSchema(100),
 });
 

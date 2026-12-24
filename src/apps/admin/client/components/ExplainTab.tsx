@@ -6,7 +6,10 @@ import {
   errorMessage,
   type ExplainMeritNotificationResponse,
   type ExplainPostNotificationResponse,
-  isUnauthorizedError,
+  isIgnoredFetchError,
+  routeParams,
+  routeWith,
+  parsePostId,
   navigateHash,
   type ToastFn,
   verdictTone,
@@ -29,7 +32,13 @@ export function ExplainTab({
 }) {
   const [mode, setMode] = useState<'post' | 'merit'>(initialMode);
   const [postId, setPostId] = useState(initialPostId ?? '');
-  const [meritId, setMeritId] = useState('');
+  const routeQuery = routeParams();
+  const initialMeritId = routeQuery.get('meritId') || '';
+  const queryUser = initialUser || routeQuery.get('user') || '';
+  const [meritId, setMeritId] = useState(initialMeritId);
+  const [cursor, setCursor] = useState(-1);
+  const request = useRef<AbortController | null>(null);
+  const lookup = useRef<AbortController | null>(null);
   const [user, setUser] = useState(initialUser ?? '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,9 +49,14 @@ export function ExplainTab({
 
   useEffect(() => {
     setMode(initialMode);
-    if (initialPostId !== undefined) setPostId(initialPostId);
-    if (initialUser !== undefined) setUser(initialUser);
-  }, [initialMode, initialPostId, initialUser]);
+    setPostId(initialPostId ?? '');
+    setUser(queryUser);
+    setMeritId(initialMeritId);
+    setError(null);
+    setSuggestions([]);
+    setPostResult(null);
+    setMeritResult(null);
+  }, [initialMode, initialPostId, queryUser, initialMeritId]);
 
   const executeExplain = async (
     targetMode: 'post' | 'merit',
@@ -54,6 +68,12 @@ export function ExplainTab({
     if (targetMode === 'post' && !targetPostId.trim()) return;
     if (targetMode === 'merit' && !targetPostId.trim() && !targetMeritId.trim()) return;
 
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const options = { signal: controller.signal };
+    lookup.current?.abort();
+    if (debounceRef.current) clearTimeout(debounceRef.current);
     setLoading(true);
     setError(null);
     setSuggestions([]);
@@ -64,7 +84,9 @@ export function ExplainTab({
         if (targetMeritId.trim()) params.set('meritId', targetMeritId.trim());
         const res = await apiFetch<ExplainMeritNotificationResponse>(
           `/api/explain/merit?${params.toString()}`,
+          options,
         );
+        if (controller.signal.aborted) return;
         setMeritResult(res);
         setPostResult(null);
       } else {
@@ -74,35 +96,64 @@ export function ExplainTab({
         });
         const res = await apiFetch<ExplainPostNotificationResponse>(
           `/api/explain?${params.toString()}`,
+          options,
         );
+        if (controller.signal.aborted) return;
         setPostResult(res);
         setMeritResult(null);
       }
     } catch (err) {
-      if (!isUnauthorizedError(err)) {
+      if (!isIgnoredFetchError(err)) {
         setError(errorMessage(err));
         setPostResult(null);
         setMeritResult(null);
       }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
     return () => {
+      lookup.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (initialPostId && initialUser) {
-      void executeExplain(initialMode, initialPostId, '', initialUser);
+    setLoading(false);
+    if ((initialPostId || initialMeritId) && queryUser) {
+      void executeExplain(initialMode, initialPostId || '', initialMeritId, queryUser);
     }
-  }, [initialMode, initialPostId, initialUser, refreshKey]);
+    return () => request.current?.abort();
+  }, [initialMode, initialPostId, queryUser, initialMeritId, refreshKey]);
+
+  const submit = (target: string) => {
+    const id = parsePostId(postId);
+    if (postId.trim() && !id) {
+      setError('Enter a valid post ID or forum post URL.');
+      return;
+    }
+    if (!id && (!meritId.trim() || mode === 'post')) {
+      setError('Enter a post ID or merit ID.');
+      return;
+    }
+    if (!target.trim()) return;
+    const path = mode === 'merit' ? '#explain-merit' : '#explain';
+    const hash = routeWith(id ? `${path}/${id}/${encodeURIComponent(target.trim())}` : path, {
+      user: id ? null : target.trim(),
+      meritId: mode === 'merit' ? meritId.trim() : null,
+    });
+    if (location.hash === hash) void executeExplain(mode, id, meritId, target);
+    else navigateHash(hash);
+  };
 
   const handleUserInput = (val: string) => {
     setUser(val);
+    setCursor(-1);
+    lookup.current?.abort();
+    const controller = new AbortController();
+    lookup.current = controller;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     const trimmed = val.trim();
     if (trimmed.length < 2) {
@@ -113,10 +164,12 @@ export function ExplainTab({
       try {
         const data = await apiFetch<AdminUserSearchResult>(
           `/api/users?query=${encodeURIComponent(trimmed)}&limit=8`,
+          { signal: controller.signal },
         );
+        if (controller.signal.aborted) return;
         setSuggestions(data.items);
       } catch {
-        setSuggestions([]);
+        if (!controller.signal.aborted) setSuggestions([]);
       }
     }, 200);
   };
@@ -130,6 +183,8 @@ export function ExplainTab({
           type="button"
           class={`btn sm ${mode === 'post' ? 'active' : ''}`}
           onClick={() => {
+            request.current?.abort();
+            setLoading(false);
             setMode('post');
             setMeritResult(null);
             setError(null);
@@ -141,6 +196,8 @@ export function ExplainTab({
           type="button"
           class={`btn sm ${mode === 'merit' ? 'active' : ''}`}
           onClick={() => {
+            request.current?.abort();
+            setLoading(false);
             setMode('merit');
             setPostResult(null);
             setError(null);
@@ -154,13 +211,7 @@ export function ExplainTab({
         class="toolbar"
         onSubmit={(e) => {
           e.preventDefault();
-          if (mode === 'merit') {
-            void executeExplain('merit', postId, meritId, user);
-          } else if (postId.trim() && user.trim()) {
-            navigateHash(
-              `#explain/${encodeURIComponent(postId.trim())}/${encodeURIComponent(user.trim())}`,
-            );
-          }
+          submit(user);
         }}
       >
         <input
@@ -184,15 +235,41 @@ export function ExplainTab({
             placeholder="Username, alias, telegram_id, or uid:123"
             value={user}
             onInput={(e) => handleUserInput(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                lookup.current?.abort();
+                setSuggestions([]);
+                setCursor(-1);
+                return;
+              }
+              if (!suggestions.length) return;
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                setCursor((i) =>
+                  i < 0
+                    ? e.key === 'ArrowDown'
+                      ? 0
+                      : suggestions.length - 1
+                    : (i + (e.key === 'ArrowDown' ? 1 : -1) + suggestions.length) %
+                      suggestions.length,
+                );
+              }
+              if (e.key === 'Enter' && suggestions[cursor]) {
+                e.preventDefault();
+                setUser(suggestions[cursor].telegram_id);
+                setSuggestions([]);
+              }
+            }}
             class="input-lg"
             required
           />
           {suggestions.length > 0 && (
             <div class="autocomplete-list">
-              {suggestions.map((u) => (
+              {suggestions.map((u, index) => (
                 <div
                   key={u.telegram_id}
-                  class="autocomplete-item"
+                  class={`autocomplete-item ${cursor === index ? 'selected' : ''}`}
                   onClick={() => {
                     setUser(u.telegram_id);
                     setSuggestions([]);
@@ -215,7 +292,7 @@ export function ExplainTab({
         </button>
       </form>
 
-      {loading ? (
+      {loading && !activeResult ? (
         <div class="card empty">Running read-only pipeline &amp; matcher analysis...</div>
       ) : error ? (
         <div class="error-box">{error}</div>
@@ -247,15 +324,8 @@ export function ExplainTab({
                     type="button"
                     class="btn sm primary"
                     onClick={() => {
-                      const trimmedPostId = postId.trim();
-                      if (mode === 'merit' && !trimmedPostId) {
-                        setUser(c.telegram_id);
-                        void executeExplain('merit', '', meritId, c.telegram_id);
-                      } else {
-                        navigateHash(
-                          `#${mode === 'merit' ? 'explain-merit' : 'explain'}/${encodeURIComponent(trimmedPostId)}/${encodeURIComponent(c.telegram_id)}`,
-                        );
-                      }
+                      setUser(c.telegram_id);
+                      submit(c.telegram_id);
                     }}
                   >
                     {c.username || '(no username)'} · {c.telegram_id}
@@ -280,7 +350,7 @@ export function ExplainTab({
               <div class="card-title">
                 <span>Matching Log Lines ({activeResult.logs.length})</span>
               </div>
-              <LogList entries={activeResult.logs} />
+              <LogList entries={activeResult.logs} onToast={onToast} />
             </div>
           )}
         </>

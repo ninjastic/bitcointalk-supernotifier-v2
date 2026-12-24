@@ -2,10 +2,74 @@ import {
   type ExplainMeritNotificationResponse,
   type ExplainPostNotificationResponse,
   fmtAge,
+  fmtTime,
+  jobLink,
   type ToastFn,
   verdictTone,
 } from '../api';
+import { Fields, Flag, RawData } from './Controls';
 import { CopyButton, PostChip, UserChip } from './Shared';
+
+type Evaluation = NonNullable<ExplainPostNotificationResponse['evaluation']>;
+function Evidence({ delivery, onToast }: { delivery: Evaluation['delivery']; onToast: ToastFn }) {
+  const { notification, outbox, bullmqJob: job, dedupeKey } = delivery;
+  return (
+    <div class="card section-gap">
+      <div class="card-title">
+        Recorded delivery evidence{' '}
+        <CopyButton value={dedupeKey} label="Copy deduplication key" onToast={onToast} />
+      </div>
+      <dl class="kv">
+        <dt>Receipt</dt>
+        <dd>
+          {notification ? (
+            <>
+              <span class="badge ok">{notification.type.replaceAll('_', ' ')}</span>{' '}
+              {fmtTime(notification.created_at)}{' '}
+              <CopyButton value={notification.id} onToast={onToast} />
+              <Fields value={notification.metadata} />
+            </>
+          ) : (
+            'No receipt recorded'
+          )}
+        </dd>
+        <dt>Outbox</dt>
+        <dd>
+          {outbox ? (
+            <a href="#queues?view=outbox">
+              {outbox.recipe} · {outbox.job_id} · {fmtTime(outbox.created_at)}
+            </a>
+          ) : (
+            'No pending row'
+          )}
+        </dd>
+        <dt>Queue job</dt>
+        <dd>
+          {job ? (
+            <>
+              <a href={jobLink(job.id)}>{job.id}</a>{' '}
+              <span class={`badge ${verdictTone(job.state)}`}>{job.state}</span> ·{' '}
+              {job.attemptsMade}/{job.maxAttempts} attempts
+              <div class="failure">{job.failedReason}</div>
+              <Fields value={job.progress} />
+              {job.stacktrace.length > 0 && (
+                <details>
+                  <summary>Stack trace</summary>
+                  <pre class="json">{job.stacktrace.join('\n')}</pre>
+                </details>
+              )}
+            </>
+          ) : (
+            'No retained job'
+          )}
+        </dd>
+        <dt>Deduplication key</dt>
+        <dd>{dedupeKey}</dd>
+      </dl>
+      <RawData value={delivery} />
+    </div>
+  );
+}
 
 export function ExplainMeritView({
   evaluation,
@@ -14,234 +78,153 @@ export function ExplainMeritView({
   evaluation: NonNullable<ExplainMeritNotificationResponse['evaluation']>;
   onToast: ToastFn;
 }) {
+  const user = evaluation.userState;
   return (
     <>
       <div class="card">
-        <div class="card-title">
-          <span>User Merit State</span>
-        </div>
-        <dl class="kv">
-          <dt>User</dt>
-          <dd>
-            <UserChip
-              telegramId={evaluation.userState.telegram_id}
-              label={evaluation.userState.username}
-            />{' '}
-            (uid {evaluation.userState.user_id ?? 'null'})
-          </dd>
-          <dt>Flags</dt>
-          <dd>
-            <span class={`badge ${evaluation.userState.enable_merits ? 'ok' : 'bad'}`}>
-              enable_merits={String(evaluation.userState.enable_merits)}
-            </span>{' '}
-            <span class={`badge ${evaluation.userState.blocked ? 'bad' : 'ok'}`}>
-              blocked={String(evaluation.userState.blocked)}
-            </span>{' '}
-            group={String(evaluation.userState.is_group)}
-          </dd>
-        </dl>
-      </div>
-      <div class="card section-gap">
-        <div class="card-title">
-          <span>Merits Evaluation ({evaluation.items.length})</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Merit</th>
-                <th>Status</th>
-                <th>Ingestion</th>
-                <th>Reasons</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evaluation.items.length === 0 ? (
-                <tr>
-                  <td colSpan={4} class="empty">
-                    No merits found.
-                  </td>
-                </tr>
-              ) : (
-                evaluation.items.map((it) => (
-                  <tr key={it.merit.id}>
-                    <td class="mono xs">
-                      +{it.merit.amount} · {it.merit.sender} → {it.merit.receiver}
-                      <div class="muted">
-                        {it.merit.id.slice(0, 8)}{' '}
-                        <CopyButton value={it.merit.id} onToast={onToast} />
-                      </div>
-                    </td>
-                    <td>
-                      <span class={`badge ${verdictTone(it.status)}`}>{it.status}</span>
-                    </td>
-                    <td class="mono xs">
-                      lag {fmtAge(it.merit.scrapeLagMs)}{' '}
-                      {it.merit.exceeded24hWindowAtScrape && (
-                        <span class="badge bad">&gt;24h!</span>
-                      )}{' '}
-                      · checked={String(it.merit.checked)}
-                    </td>
-                    <td>
-                      {it.reasons.map((rs) => (
-                        <div key={rs}>{rs}</div>
-                      ))}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+        <div class="card-title">Current account settings</div>
+        <div class="kpi-row">
+          <UserChip telegramId={user.telegram_id} label={user.username} /> UID {user.user_id ?? '—'}{' '}
+          <Flag label="Merits" value={user.enable_merits} />{' '}
+          <Flag label="Blocked" value={user.blocked} invert />{' '}
+          <span class="badge">{user.is_group ? 'Group' : 'User'}</span>
         </div>
       </div>
+      {!evaluation.items.length && <div class="empty">No merits found.</div>}
+      {evaluation.items.map(({ merit: m, status, reasons, delivery }) => (
+        <details
+          class="card section-gap"
+          key={m.id}
+          open={evaluation.items.length === 1 || status !== 'delivered'}
+        >
+          <summary>
+            <span class={`badge ${verdictTone(status)}`}>{status.replaceAll('_', ' ')}</span>{' '}
+            <strong>
+              +{m.amount} · {m.sender} → {m.receiver}
+            </strong>{' '}
+            · {fmtTime(m.date)}
+          </summary>
+          <div class="kpi-row">
+            <PostChip postId={m.post_id} />
+            <Flag label="Checked" value={m.checked} />
+            <span class={`badge ${m.exceeded24hWindowAtScrape ? 'bad' : ''}`}>
+              Scrape lag {fmtAge(m.scrapeLagMs)}{' '}
+              {m.exceeded24hWindowAtScrape && '· outside 24h window'}
+            </span>
+            <span class="mono xs">
+              {m.id} <CopyButton value={m.id} onToast={onToast} />
+            </span>{' '}
+            <a href={`#logs?query=${m.id}`}>View logs</a>
+          </div>
+          <ul>
+            {reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          <Evidence delivery={delivery} onToast={onToast} />
+        </details>
+      ))}
     </>
   );
 }
 
 export function ExplainPostView({
-  evaluation,
+  evaluation: e,
   onToast,
 }: {
-  evaluation: NonNullable<ExplainPostNotificationResponse['evaluation']>;
+  evaluation: Evaluation;
   onToast: ToastFn;
 }) {
+  const { ingestion: p, userState: u, ignores: i, priority, matchers } = e;
+  const winner = matchers.find((m) => m.type === priority.winner);
+  const other = matchers.filter((m) => m !== winner);
   return (
     <>
-      <div class="grid grid-3">
-        <div class="card">
-          <div class="card-title">
-            <span>1. Ingestion</span>
-          </div>
-          <dl class="kv">
-            <dt>Post</dt>
-            <dd>
-              <PostChip postId={evaluation.ingestion.post_id} />
-              {evaluation.ingestion.isTopicOp ? ' OP' : ' reply'}
-            </dd>
-            <dt>Checked / Archive</dt>
-            <dd>
-              {String(evaluation.ingestion.checked)} / {String(evaluation.ingestion.archive)}
-            </dd>
-            <dt>Scrape Lag</dt>
-            <dd>
-              {fmtAge(evaluation.ingestion.scrapeLagMs)}{' '}
-              {evaluation.ingestion.exceededThreeHourWindowAtScrape && (
-                <span class="badge bad">&gt;3h!</span>
-              )}
-            </dd>
-            <dt>Board</dt>
-            <dd>
-              #{evaluation.ingestion.board_id ?? 'null'} {evaluation.ingestion.board_name ?? ''}
-            </dd>
-            <dt>Versions</dt>
-            <dd>
-              {evaluation.ingestion.versionsCount} ({evaluation.ingestion.uncheckedVersionsCount}{' '}
-              unchecked)
-            </dd>
-          </dl>
+      <div class="card">
+        <div class="card-title">
+          Current rules <a href={`#logs?query=${p.post_id}`}>View post logs</a>
         </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>2. User State</span>
+        <strong>{winner ? `Winning rule · ${winner.label}` : 'No winning rule'}</strong>
+        {winner?.reasons.map((r) => (
+          <div key={r}>{r}</div>
+        ))}
+        <div class="timeline">
+          <div class={p.exceededThreeHourWindowAtScrape ? 'bad' : ''}>
+            <strong>1 · Ingestion</strong>
+            {fmtAge(p.scrapeLagMs)} lag {p.exceededThreeHourWindowAtScrape && '· outside 3h window'}
           </div>
-          <dl class="kv">
-            <dt>User</dt>
-            <dd>
-              <UserChip
-                telegramId={evaluation.userState.telegram_id}
-                label={evaluation.userState.username}
-              />{' '}
-              <CopyButton value={evaluation.userState.telegram_id} onToast={onToast} />
-            </dd>
-            <dt>Blocked / Group</dt>
-            <dd>
-              <span class={`badge ${evaluation.userState.blocked ? 'bad' : 'ok'}`}>
-                blocked={String(evaluation.userState.blocked)}
-              </span>{' '}
-              group={String(evaluation.userState.is_group)}
-            </dd>
-            <dt>Mentions</dt>
-            <dd>
-              {String(evaluation.userState.enable_mentions)} (directOnly=
-              {String(evaluation.userState.enable_only_direct_mentions)}, ignoreNested=
-              {String(evaluation.userState.enable_ignore_nested_quotes)})
-            </dd>
-            <dt>Aliases</dt>
-            <dd>{evaluation.userState.alternative_usernames.join(', ') || 'none'}</dd>
-          </dl>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>3. Ignores &amp; Self</span>
+          <div class={p.checked ? 'ok' : 'warn'}>
+            <strong>2 · Check</strong>
+            {p.checked ? 'Checked' : 'Unchecked'} · {p.archive ? 'Archived' : 'Current'}
           </div>
-          <dl class="kv">
-            <dt>Same Username</dt>
-            <dd>{String(evaluation.ignores.isSameUsername)}</dd>
-            <dt>Same UID</dt>
-            <dd>{String(evaluation.ignores.isSameUid)}</dd>
-            <dt>Author Ignored</dt>
-            <dd>{String(evaluation.ignores.isAuthorIgnored)}</dd>
-            <dt>Topic Ignored</dt>
-            <dd>{String(evaluation.ignores.isTopicIgnored)}</dd>
-            <dt>Board Ignored</dt>
-            <dd>{String(evaluation.ignores.isBoardIgnored)}</dd>
-          </dl>
+          <div class={u.blocked ? 'bad' : 'ok'}>
+            <strong>3 · Account</strong>
+            {u.blocked ? 'Blocked' : 'Active'}
+          </div>
+          <div>
+            <strong>4 · Rules</strong>
+            {matchers.filter((m) => m.status === 'would_notify').length} eligible ·{' '}
+            {matchers.filter((m) => m.status === 'suppressed').length} suppressed
+          </div>
         </div>
       </div>
-      <div class="card section-gap">
-        <div class="card-title">
-          <span>4. Matchers Evaluation</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Matcher</th>
-                <th>Result</th>
-                <th>Explanation</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evaluation.matchers.map((m) => (
-                <tr key={m.type}>
-                  <td>
-                    <strong>{m.label}</strong>
-                    {evaluation.priority.winner === m.type && (
-                      <>
-                        {' '}
-                        <span class="badge accent">priority winner</span>
-                      </>
-                    )}
-                  </td>
-                  <td>
-                    <span
-                      class={`badge ${m.status === 'would_notify' ? 'ok' : m.status === 'suppressed' ? 'warn' : ''}`}
-                    >
-                      {m.status}
-                    </span>
-                  </td>
-                  <td>
-                    {m.reasons.map((rs) => (
-                      <div key={rs}>{rs}</div>
-                    ))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-      <div class="card section-gap">
-        <div class="card-title">
-          <span>5. Delivery Evidence</span>
-          <span class="mono xs">
-            {evaluation.delivery.dedupeKey}{' '}
-            <CopyButton value={evaluation.delivery.dedupeKey} onToast={onToast} />
+      <div class="grid grid-3 section-gap">
+        <div class="card">
+          <div class="card-title">Post</div>
+          <PostChip postId={p.post_id} /> {p.title} · {p.isTopicOp ? 'OP' : 'Reply'}
+          <p>
+            {p.author} · {p.board_name || 'Board'} #{p.board_id ?? '—'}
+          </p>
+          <span class="muted small">
+            {p.versionsCount} versions · {p.uncheckedVersionsCount} unchecked
           </span>
         </div>
-        <pre class="json">{JSON.stringify(evaluation.delivery, null, 2)}</pre>
+        <div class="card">
+          <div class="card-title">User settings</div>
+          <UserChip telegramId={u.telegram_id} label={u.username} />{' '}
+          <CopyButton value={u.telegram_id} onToast={onToast} /> {u.is_group ? 'Group' : 'User'}
+          <div class="kpi-row">
+            <Flag label="Mentions" value={u.enable_mentions} />
+            <Flag label="Direct only" value={u.enable_only_direct_mentions} />
+            <Flag label="Ignore nested" value={u.enable_ignore_nested_quotes} />
+          </div>
+          <p>Aliases · {u.alternative_usernames.join(', ') || 'None'}</p>
+        </div>
+        <div class="card">
+          <div class="card-title">Self and ignore checks</div>
+          <div class="kpi-row">
+            <Flag label="Same username" value={i.isSameUsername} invert />
+            <Flag label="Same UID" value={i.isSameUid} invert />
+            <Flag label="Author ignored" value={i.isAuthorIgnored} invert />
+            <Flag label="Topic ignored" value={i.isTopicIgnored} invert />
+            <Flag label="Board ignored" value={i.isBoardIgnored} invert />
+          </div>
+        </div>
+      </div>
+      <Evidence delivery={e.delivery} onToast={onToast} />
+      <div class="card section-gap">
+        <div class="card-title">Other rules · {other.length}</div>
+        {other.map((m) => (
+          <details
+            key={m.type}
+            class="rule-group"
+            open={m.status === 'suppressed' || m.status === 'would_notify'}
+          >
+            <summary>
+              {m.label}{' '}
+              <span
+                class={`badge ${m.status === 'would_notify' ? 'ok' : m.status === 'suppressed' ? 'warn' : ''}`}
+              >
+                {m.status.replaceAll('_', ' ')}
+              </span>
+            </summary>
+            <ul>
+              {m.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          </details>
+        ))}
       </div>
     </>
   );

@@ -5,6 +5,7 @@ import type { AdminLogEntry, LogFileStatus } from '##/domain/admin/logs';
 import type {
   AdminNotificationItem,
   getAdminPostInspection,
+  getNotificationPreview,
   listRecentPosts,
 } from '##/domain/admin/notifications';
 import type { AdminOverview } from '##/domain/admin/overview';
@@ -28,6 +29,7 @@ export type {
   SerializedQueueJob,
 };
 
+export type NotificationPreview = Awaited<ReturnType<typeof getNotificationPreview>>;
 export type PostInspectionData = Awaited<ReturnType<typeof getAdminPostInspection>>;
 export type RecentPostItem = Awaited<ReturnType<typeof listRecentPosts>>[number];
 export type QueueJobsSnapshot = Awaited<ReturnType<typeof getQueueJobsSnapshot>>;
@@ -190,7 +192,17 @@ export function confirmFlushCache(options: {
 
 export function parseHash(hash: string): RouteState {
   const raw = (hash || '#overview').replace(/^#/, '');
-  const parts = raw.split('/').filter(Boolean).map(decodeURIComponent);
+  const parts = raw
+    .split('?')[0]
+    .split('/')
+    .filter(Boolean)
+    .map((part) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    });
   const head = parts[0] || 'overview';
 
   if (head === 'notifications') return { tab: 'notifications' };
@@ -252,12 +264,15 @@ export function fmtBytes(bytes: number): string {
 
 export function fmtSince(iso: string | number | null | undefined): string {
   if (iso === null || iso === undefined || iso === '') return '—';
-  return `${fmtAge(Date.now() - new Date(iso).getTime())} ago`;
+  const age = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(age)) return '—';
+  return age < 60000 ? 'just now' : `${fmtAge(age).split(' ')[0]} ago`;
 }
 
 export function verdictTone(status: string): string {
-  if (status === 'delivered') return 'ok';
-  if (status === 'queued' || status === 'in_flight') return 'accent';
+  if (status === 'delivered' || status === 'completed') return 'ok';
+  if (status === 'delayed') return 'warn';
+  if (status === 'active' || status === 'queued' || status === 'in_flight') return 'accent';
   if (
     status === 'failed' ||
     status === 'unconfirmed_delivery' ||
@@ -296,4 +311,75 @@ export function exportLogsJsonl(entries: AdminLogEntry[]): void {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+export function routeParams(hash = location.hash) {
+  return new URLSearchParams(hash.split('?')[1] ?? '');
+}
+
+export function routeWith(
+  path: string,
+  values: Record<string, string | number | null>,
+  base = new URLSearchParams(),
+) {
+  const query = new URLSearchParams(base);
+  for (const [key, value] of Object.entries(values)) {
+    if (value == null || value === '') query.delete(key);
+    else query.set(key, String(value));
+  }
+  return query.size ? `${path}?${query}` : path;
+}
+
+export function updateFilters(
+  values: Record<string, string | number | null>,
+  path = location.hash.split('?')[0],
+) {
+  navigateHash(routeWith(path || '#overview', { page: null, ...values }, routeParams()));
+}
+
+export function currentPage(params: URLSearchParams) {
+  const page = Number(params.get('page'));
+  return Number.isInteger(page) && page > 0 && page <= 1000000 ? page : 1;
+}
+
+export function parsePostId(value: string) {
+  const raw = value.trim();
+  const match = raw.match(/(?:\.msg|#msg|[?&]msg=)(\d+)/i);
+  const id = match?.[1] ?? raw.replace(/^(?:post:|#)/i, '');
+  return /^\d+$/.test(id) && Number(id) > 0 && Number(id) <= 2147483647 ? id : '';
+}
+
+export function jobLink(id: string, queue: QueueKey = 'telegram') {
+  return routeWith(`#queues/${queue}/failed`, { job: id });
+}
+
+export function jumpTarget(value: string) {
+  const q = value.trim();
+  const job = q.match(/^(?:(telegram|scraper):)?job:(.+)$/i);
+  if (job)
+    return jobLink(job[2].trim(), job[1]?.toLowerCase() === 'scraper' ? 'scraper' : 'telegram');
+  if (/^tg:-?\d+$/i.test(q)) return '#users/' + q.slice(3);
+  const id = parsePostId(q);
+  if (id && !/^\d{10,}$/.test(q)) return '#post/' + id;
+  return routeWith('#users', { query: q.replace(/^(?:uid:|user:|@)/i, '') });
+}
+
+export function notificationTone(type: string) {
+  if (type === 'merit') return 'ok';
+  if (type === 'post_mention') return 'accent';
+  if (type === 'advanced_match' || type === 'tracked_phrase') return 'violet';
+  if (type === 'remove_topic' || type.startsWith('sig_')) return 'warn';
+  return 'teal';
+}
+
+export function explainLink(
+  item: Pick<AdminNotificationItem, 'type' | 'telegram_id' | 'metadata'>,
+  postId: number,
+) {
+  const merit = item.type === 'merit';
+  const meritId =
+    merit && typeof item.metadata.merit_id === 'string' ? item.metadata.merit_id : null;
+  return routeWith(`#${merit ? 'explain-merit' : 'explain'}/${postId}/${item.telegram_id}`, {
+    meritId,
+  });
 }

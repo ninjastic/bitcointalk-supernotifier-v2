@@ -5,12 +5,14 @@ import { explainPostNotification } from '##/domain/admin/explain-post';
 import { createLogTailer, readRecentLogs } from '##/domain/admin/logs';
 import {
   getAdminPostInspection,
+  getNotificationPreview,
   listAdminNotifications,
   listRecentPosts,
 } from '##/domain/admin/notifications';
 import { getAdminOverview } from '##/domain/admin/overview';
 import {
   cleanQueueJobs,
+  countOutboxRows,
   getOutboxRows,
   getQueueJobsSnapshot,
   getSingleQueueJob,
@@ -41,6 +43,7 @@ import {
   loginBodySchema,
   logsQuerySchema,
   notificationsQuerySchema,
+  previewQuerySchema,
   outboxQuerySchema,
   parseJsonBody,
   parseQuery,
@@ -60,11 +63,13 @@ const DEFAULT_ADMIN_DEPS = {
   listNotifications: listAdminNotifications,
   listRecentPosts,
   getPostInspection: getAdminPostInspection,
+  getNotificationPreview,
   simulatePost: simulatePostRecipients,
   explainPost: explainPostNotification,
   explainMerit: explainMeritNotification,
   getCacheStatus: getAdminCacheStatus,
   invalidateCache: invalidateAdminCache,
+  countOutboxRows,
   getOutbox: getOutboxRows,
   getQueueJobs: getQueueJobsSnapshot,
   getSingleJob: getSingleQueueJob,
@@ -195,6 +200,14 @@ export function startAdminServer(options: CreateAdminServerOptions = {}): AdminS
         }),
       },
 
+      '/api/posts/:postId/preview': {
+        GET: withAdmin(async (request) => {
+          const postId = parseWithSchema(positivePgIntSchema, request.params.postId);
+          const { meritId } = parseQuery(request, previewQuerySchema);
+          return Response.json(await deps.getNotificationPreview(postId, meritId));
+        }),
+      },
+
       '/api/posts/:postId/simulate': {
         GET: withAdmin(async (request) => {
           const postId = parseWithSchema(positivePgIntSchema, request.params.postId);
@@ -238,16 +251,22 @@ export function startAdminServer(options: CreateAdminServerOptions = {}): AdminS
 
       '/api/queues/outbox': {
         GET: withAdmin(async (request) => {
-          const { limit } = parseQuery(request, outboxQuerySchema);
-          return Response.json({ items: await deps.getOutbox(limit) });
+          const { limit, offset } = parseQuery(request, outboxQuerySchema);
+          const [items, total] = await Promise.all([
+            deps.getOutbox(limit, offset),
+            deps.countOutboxRows(),
+          ]);
+          return Response.json({ items, total });
         }),
       },
 
       '/api/queues/:queue/jobs': {
         GET: withAdmin(async (request) => {
           const queueKey = parseWithSchema(queueKeySchema, request.params.queue);
-          const { state, start, limit, search } = parseQuery(request, queueJobsQuerySchema);
-          return Response.json(await deps.getQueueJobs(queueKey, state, { start, limit, search }));
+          const { state, start, limit, search, scan } = parseQuery(request, queueJobsQuerySchema);
+          return Response.json(
+            await deps.getQueueJobs(queueKey, state, { start, limit, search, scan }),
+          );
         }),
       },
 

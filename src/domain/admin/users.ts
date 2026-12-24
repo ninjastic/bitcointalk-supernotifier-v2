@@ -15,6 +15,8 @@ import { findUserByTelegramId } from '##/domain/users/users';
 import { db } from '##/platform/db/client';
 import { notifications, telegramTopics, users } from '##/platform/db/schema';
 
+import { listAdminNotifications } from './notifications';
+
 interface SearchAdminUsersParams {
   query?: string;
   blocked?: boolean;
@@ -54,7 +56,7 @@ export async function searchAdminUsers(params: SearchAdminUsersParams = {}) {
   const base = db
     .select()
     .from(users)
-    .orderBy(desc(users.updated_at), desc(users.created_at))
+    .orderBy(desc(users.updated_at), desc(users.created_at), desc(users.telegram_id))
     .limit(limit + 1)
     .offset(offset);
 
@@ -81,6 +83,7 @@ export async function getAdminUserDetail(telegramId: string) {
     ignoredBoardsList,
     telegramTopicRows,
     recentNotifications,
+    [activity],
   ] = await Promise.all([
     findTrackedTopicsByTelegramId(telegramId),
     findTrackedTopicUsers({ telegram_id: telegramId }),
@@ -92,12 +95,19 @@ export async function getAdminUserDetail(telegramId: string) {
     findIgnoredTopicsByTelegramId(telegramId),
     findIgnoredBoardsByTelegramId(telegramId),
     db.select().from(telegramTopics).where(eq(telegramTopics.telegram_id, telegramId)),
+    listAdminNotifications({ telegramId, limit: 30 }),
     db
-      .select()
+      .select({
+        day: sql<number>`count(*) filter (where ${notifications.created_at} >= (now() at time zone 'UTC') - interval '24 hours')::int`,
+        week: sql<number>`count(*)::int`,
+      })
       .from(notifications)
-      .where(eq(notifications.telegram_id, telegramId))
-      .orderBy(desc(notifications.created_at), desc(notifications.id))
-      .limit(30),
+      .where(
+        and(
+          eq(notifications.telegram_id, telegramId),
+          sql`${notifications.created_at} >= (now() at time zone 'UTC') - interval '7 days'`,
+        ),
+      ),
   ]);
 
   const whitelistsByTopic = new Map<number, string[]>();
@@ -156,12 +166,7 @@ export async function getAdminUserDetail(telegramId: string) {
       board_name: row.board?.name ?? null,
     })),
     telegramTopics: telegramTopicRows,
-    recentNotifications: recentNotifications.map((row) => ({
-      id: row.id,
-      type: row.type,
-      dedupe_key: row.dedupe_key,
-      metadata: row.metadata,
-      created_at: row.created_at.toISOString(),
-    })),
+    activity,
+    recentNotifications: recentNotifications.items,
   };
 }

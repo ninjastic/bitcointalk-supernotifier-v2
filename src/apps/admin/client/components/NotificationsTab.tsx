@@ -1,279 +1,367 @@
 import { Fragment } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
-  type AdminNotificationItem,
-  apiFetch,
-  errorMessage,
+  type AdminNotificationItem as Item,
+  currentPage,
   fmtAge,
-  isIgnoredFetchError,
+  fmtTime,
   navigateHash,
+  notificationTone,
   NOTIFICATION_TYPES,
+  type NotificationPreview,
+  routeWith,
+  explainLink,
+  routeParams,
   type ToastFn,
+  updateFilters,
 } from '../api';
-import { CopyButton, PostChip, TimeBadge, UserChip } from './Shared';
+import { Fields, Pager, RawData, useResource } from './Controls';
+import { CopyButton, TimeBadge, UserChip } from './Shared';
 
-const RANGE_MS: Record<string, number> = {
-  '15m': 900_000,
-  '1h': 3_600_000,
-  '6h': 21_600_000,
-  '24h': 86_400_000,
-  '7d': 604_800_000,
-};
+const ranges: Record<string, number> = { '15m': 15, '1h': 60, '6h': 360, '24h': 1440, '7d': 10080 };
 
-function formatDetail(item: AdminNotificationItem): string {
+function reason(item: Item) {
   const m = item.metadata;
-  if (m.phrase) return `phrase: ${String(m.phrase)}`;
-  if (m.author) return `author: ${String(m.author)}`;
-  if (m.merit_id) return `merit: ${String(m.merit_id).slice(0, 8)}`;
-  if (m.board_id !== undefined) return `board: ${String(m.board_id)}`;
-  if (m.advanced_match_id) return `match: ${String(m.advanced_match_id).slice(0, 8)}`;
-  return '—';
+  if (m.phrase) return `“${m.phrase}”`;
+  if (m.author) return `By ${m.author}`;
+  if (m.board_id != null) return `Board #${m.board_id}`;
+  if (m.merit_id) return `Merit ${String(m.merit_id).slice(0, 8)}`;
+  if (m.advanced_match_id) return `Rule ${String(m.advanced_match_id).slice(0, 8)}`;
+  if (m.topic_id != null) return `Topic #${m.topic_id}`;
+  if (m.user_id != null) return `UID ${m.user_id}`;
+  if (m.history) return 'Mention in edit';
+  return item.post?.author ?? '—';
+}
+
+function Receipt({ item, onToast }: { item: Item; onToast: ToastFn }) {
+  const meritId = typeof item.metadata.merit_id === 'string' ? item.metadata.merit_id : null;
+  const preview = useResource<NotificationPreview>(
+    item.post_id ? routeWith(`/api/posts/${item.post_id}/preview`, { meritId }) : null,
+    0,
+  );
+  const post = item.post;
+  const merit = preview.data?.merit;
+  return (
+    <div class="detail-panel grid grid-2">
+      <div>
+        <div class="card-title">
+          Notification receipt{' '}
+          <CopyButton value={item.id} label="Copy receipt ID" onToast={onToast} />
+        </div>
+        <div>
+          {fmtTime(item.created_at)} · {item.username} ({item.telegram_id})
+        </div>
+        {item.dedupe_key && (
+          <div class="mono xs">
+            Dedupe · {item.dedupe_key} <CopyButton value={item.dedupe_key} onToast={onToast} />
+          </div>
+        )}
+        <Fields value={item.metadata} />
+        <RawData value={item} />
+      </div>
+      {item.post_id != null && (
+        <div>
+          <div class="card-title">
+            Post #{item.post_id}{' '}
+            {item.post && (
+              <a
+                target="_blank"
+                rel="noreferrer"
+                href={`https://bitcointalk.org/index.php?topic=${item.post.topic_id}.msg${item.post_id}#msg${item.post_id}`}
+              >
+                Open forum ↗
+              </a>
+            )}
+          </div>
+          {merit && (
+            <p>
+              +{merit.amount} merits · {merit.sender} → {merit.receiver}
+            </p>
+          )}
+          {post ? (
+            <>
+              <strong>{post.title}</strong> by {post.author}{' '}
+              {post.board_id != null && `· Board #${post.board_id}`}
+              <p class="excerpt">
+                {preview.error ||
+                  (preview.loading
+                    ? 'Loading preview…'
+                    : preview.data?.text || 'No text available')}
+              </p>
+            </>
+          ) : (
+            preview.error || (preview.loading ? 'Loading preview…' : 'Post unavailable')
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function NotificationsTab({
   refreshKey,
-  latestLiveNotification,
   onToast,
 }: {
   refreshKey: number;
-  latestLiveNotification: AdminNotificationItem | null;
   onToast: ToastFn;
 }) {
-  const [items, setItems] = useState<AdminNotificationItem[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const [filters, setFilters] = useState({ type: '', postId: '', user: '' });
-  const [range, setRange] = useState('all');
+  const params = routeParams();
+  const page = currentPage(params);
+  const types = (params.get('types') || '').split(',').filter(Boolean);
+  const user = params.get('user') || '';
+  const telegramId = params.get('telegramId') || '';
+  const postId = params.get('postId') || '';
+  const range = params.get('range') || 'all';
   const [live, setLive] = useState(true);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const limit = 50;
-
+  const [incoming, setIncoming] = useState<Item[]>([]);
+  const [expanded, setExpanded] = useState('');
+  const [reload, setReload] = useState(0);
+  const query = new URLSearchParams({ limit: '50', offset: String((page - 1) * 50) });
+  if (types.length) query.set('types', types.join(','));
+  if (telegramId) query.set('telegramId', telegramId);
+  if (user) query.set('user', user);
+  if (postId) query.set('postId', postId);
+  const filterKey = `${query}|${range}|${refreshKey}|${reload}`;
+  const snapshot = useMemo(() => Date.now(), [filterKey]);
+  const since = Object.hasOwn(ranges, range) ? snapshot - ranges[range] * 60000 : 0;
+  if (since) query.set('since', new Date(since).toISOString());
+  const { data, error, loading } = useResource<{ items: Item[]; hasMore: boolean }>(
+    `/api/notifications?${query}`,
+    filterKey,
+  );
   useEffect(() => {
-    const controller = new AbortController();
-    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-    if (filters.type) params.set('type', filters.type);
-    if (filters.postId) params.set('postId', filters.postId);
-    if (filters.user) params.set('user', filters.user);
-    if (RANGE_MS[range]) params.set('since', new Date(Date.now() - RANGE_MS[range]).toISOString());
-
-    void apiFetch<{ items: AdminNotificationItem[]; hasMore: boolean }>(
-      `/api/notifications?${params.toString()}`,
-      { signal: controller.signal },
-    )
-      .then((data) => {
-        setItems(data.items);
-        setHasMore(data.hasMore);
-      })
-      .catch((err) => {
-        if (!isIgnoredFetchError(err)) {
-          onToast(`Failed to load notifications: ${errorMessage(err)}`, 'bad');
-        }
-      });
-    return () => controller.abort();
-  }, [offset, filters, range, refreshKey, onToast]);
-
-  useEffect(() => {
-    if (
-      !latestLiveNotification ||
-      !live ||
-      offset !== 0 ||
-      filters.type ||
-      filters.postId ||
-      filters.user
-    ) {
-      return;
-    }
-    setItems((prev) => {
-      if (prev.some((x) => x.id === latestLiveNotification.id)) return prev;
-      return [latestLiveNotification, ...prev].slice(0, limit);
-    });
-  }, [latestLiveNotification, live, offset, filters]);
-
+    setIncoming([]);
+    setExpanded('');
+    const receive = (event: Event) => {
+      const item = (event as CustomEvent<Item>).detail;
+      if (
+        (types.length && !types.includes(item.type)) ||
+        (postId && String(item.post_id) !== postId) ||
+        (telegramId && item.telegram_id !== telegramId) ||
+        (user &&
+          item.telegram_id !== user &&
+          !item.username?.toLowerCase().includes(user.toLowerCase())) ||
+        Date.parse(item.created_at) < since
+      )
+        return;
+      setIncoming((prev) =>
+        prev.some((row) => row.id === item.id) ? prev : [item, ...prev].slice(0, 100),
+      );
+    };
+    window.addEventListener('admin-notification', receive);
+    return () => window.removeEventListener('admin-notification', receive);
+  }, [filterKey]);
+  const fresh = incoming.filter((i) => !data?.items.some((row) => row.id === i.id));
+  const follow = live && page === 1 && !expanded;
+  const [held, setHeld] = useState<Item[]>([]);
+  const merged = [...fresh, ...(data?.items ?? [])];
+  const rows = follow
+    ? merged.slice(0, 50)
+    : held.length && page === 1
+      ? held
+      : (data?.items ?? []);
+  const unseen = fresh.filter((item) => !rows.some((row) => row.id === item.id)).length;
+  useEffect(() => setHeld([]), [filterKey]);
   return (
     <>
       <form
-        ref={formRef}
         class="toolbar"
+        key={filterKey}
         onSubmit={(e) => {
           e.preventDefault();
-          const data = new FormData(e.currentTarget);
-          setFilters({
-            type: String(data.get('type') ?? ''),
-            postId: String(data.get('postId') ?? '').trim(),
-            user: String(data.get('user') ?? '').trim(),
+          const f = new FormData(e.currentTarget);
+          const value = String(f.get('user')).trim();
+          updateFilters({
+            types: f.getAll('type').join(','),
+            user: value.startsWith('tg:') ? '' : value,
+            telegramId: value.startsWith('tg:') ? value.slice(3) : '',
+            postId: String(f.get('postId')).trim(),
           });
-          setOffset(0);
         }}
       >
-        <select name="type" defaultValue="">
-          <option value="">All types</option>
-          {NOTIFICATION_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </select>
-        <input name="postId" placeholder="Post ID" class="input-sm" />
-        <input name="user" placeholder="Username or Telegram ID" class="input-md" />
-        <button class="btn primary" type="submit">
-          Apply
-        </button>
+        <details class="picker">
+          <summary>Types · {types.length || 'All'}</summary>
+          <div class="picker-list">
+            {NOTIFICATION_TYPES.map((t) => (
+              <label key={t}>
+                <input type="checkbox" name="type" value={t} defaultChecked={types.includes(t)} />{' '}
+                {t.replaceAll('_', ' ')}
+              </label>
+            ))}
+          </div>
+        </details>
+        <input
+          class="input-sm"
+          name="postId"
+          placeholder="Post ID"
+          defaultValue={postId}
+          inputMode="numeric"
+        />
+        <input
+          class="input-md"
+          name="user"
+          placeholder="User or Telegram ID"
+          defaultValue={telegramId ? 'tg:' + telegramId : user}
+        />
+        <button class="btn primary">Apply</button>
         <button
-          class="btn"
           type="button"
+          class="btn"
           onClick={() => {
-            formRef.current?.reset();
-            setFilters({ type: '', postId: '', user: '' });
-            setRange('all');
-            setOffset(0);
+            navigateHash('#notifications');
+            setReload((n) => n + 1);
           }}
         >
           Reset
         </button>
-        <div class="flex gap-sm">
-          {['15m', '1h', '6h', '24h', '7d', 'all'].map((key) => (
+        {Object.keys(ranges)
+          .concat('all')
+          .map((r) => (
             <button
-              key={key}
               type="button"
-              class={`btn sm ${range === key ? 'active' : ''}`}
-              onClick={() => {
-                setRange(key);
-                setOffset(0);
-              }}
+              key={r}
+              class={`btn sm ${range === r ? 'active' : ''}`}
+              onClick={() => updateFilters({ range: r })}
             >
-              {key === 'all' ? 'All' : key}
+              {r}
             </button>
           ))}
-        </div>
-        <label class="small muted ml-auto flex items-center gap-sm">
-          <input
-            type="checkbox"
-            checked={live}
-            onChange={(e) => setLive(e.currentTarget.checked)}
-          />
-          Live prepend
-        </label>
+        <button
+          class="btn sm ml-auto"
+          type="button"
+          onClick={() => {
+            setHeld(rows);
+            if (!live) setExpanded('');
+            setLive(!live);
+          }}
+        >
+          {live ? 'Pause' : 'Resume'}
+        </button>
+        {!follow && unseen > 0 && (
+          <button
+            type="button"
+            class="btn primary"
+            onClick={() => {
+              updateFilters({ page: null });
+              setLive(true);
+              setReload((n) => n + 1);
+            }}
+          >
+            {unseen}
+            {incoming.length === 100 ? '+' : ''} new · Latest
+          </button>
+        )}
       </form>
-
+      {error && <div class="error-box">{error}</div>}
       <div class="table-wrap">
-        <table>
+        <table class="receipts">
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Type</th>
-              <th>Recipient</th>
-              <th>Post</th>
-              <th>Lag</th>
-              <th>Detail</th>
-              <th>Action</th>
+              {['Time', 'Type', 'Recipient', 'Post', 'Lag', 'Match', 'Actions'].map((t) => (
+                <th key={t}>{t}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {items.length === 0 ? (
+            {!rows.length && (
               <tr>
                 <td colSpan={7} class="empty">
-                  No notifications matched the current filter.
+                  {loading ? 'Loading notifications…' : 'No matching notifications.'}
                 </td>
               </tr>
-            ) : (
-              items.map((item) => {
-                const isExpanded = expandedId === item.id;
-                return (
-                  <Fragment key={item.id}>
-                    <tr
-                      class="clickable"
-                      onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                    >
-                      <td>
-                        <TimeBadge value={item.created_at} />
-                      </td>
-                      <td>
-                        <span class="badge accent">{item.type}</span>
-                      </td>
-                      <td>
-                        <UserChip
-                          telegramId={item.telegram_id}
-                          label={item.username}
-                          stopPropagation
-                        />{' '}
-                        <CopyButton value={item.telegram_id} onToast={onToast} />
-                        <div class="muted mono xs">{item.telegram_id}</div>
-                      </td>
-                      <td>
-                        {item.post_id && (
-                          <>
-                            <PostChip postId={item.post_id} stopPropagation />{' '}
-                            <CopyButton value={item.post_id} onToast={onToast} />{' '}
-                          </>
-                        )}
-                        {item.post ? (
-                          <span class="small">{item.post.title.slice(0, 70)}</span>
-                        ) : (
-                          <span class="muted xs">—</span>
-                        )}
-                      </td>
-                      <td class="mono xs">
-                        {item.deliveryLatencyMs !== null ? fmtAge(item.deliveryLatencyMs) : '—'}
-                      </td>
-                      <td class="mono xs">
-                        {formatDetail(item)}{' '}
-                        <CopyButton value={item.dedupe_key} onToast={onToast} />
-                      </td>
-                      <td>
-                        {item.post_id && (
-                          <button
-                            type="button"
-                            class="btn sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              navigateHash(
-                                `#${item.type === 'merit' ? 'explain-merit' : 'explain'}/${item.post_id}/${item.telegram_id}`,
-                              );
-                            }}
+            )}
+            {rows.map((item) => {
+              const open = expanded === item.id;
+              const toggle = () => {
+                setHeld(rows);
+                setExpanded(open ? '' : item.id);
+              };
+              const lag = item.deliveryLatencyMs;
+              return (
+                <Fragment key={item.id}>
+                  <tr class={`clickable ${open ? 'selected' : ''}`} onClick={toggle}>
+                    <td>
+                      <TimeBadge value={item.created_at} />
+                    </td>
+                    <td>
+                      <span class={`badge ${notificationTone(item.type)}`}>
+                        {item.type.replaceAll('_', ' ')}
+                      </span>
+                    </td>
+                    <td>
+                      <UserChip
+                        telegramId={item.telegram_id}
+                        label={item.username}
+                        stopPropagation
+                      />{' '}
+                      <CopyButton value={item.telegram_id} onToast={onToast} />
+                    </td>
+                    <td>
+                      {item.post_id != null ? (
+                        <>
+                          <a
+                            onClick={(e) => e.stopPropagation()}
+                            class="truncate post-link"
+                            href={`#post/${item.post_id}`}
+                            title={item.post?.title}
                           >
-                            Explain
-                          </button>
-                        )}
+                            #{item.post_id} {item.post?.title}
+                          </a>
+                          <CopyButton value={item.post_id} onToast={onToast} />
+                        </>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td>
+                      {lag == null ? (
+                        '—'
+                      ) : (
+                        <span
+                          class={`badge ${lag >= 60000 ? 'bad' : lag >= 10000 ? 'warn' : 'ok'}`}
+                          title="From forum publication to notification receipt"
+                        >
+                          {fmtAge(lag)}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span class="truncate match-text" title={reason(item)}>
+                        {reason(item)}
+                      </span>
+                    </td>
+                    <td>
+                      <button class="btn sm" aria-expanded={open}>
+                        {open ? 'Close' : 'Details'}
+                      </button>{' '}
+                      {item.post_id != null && (
+                        <a
+                          onClick={(e) => e.stopPropagation()}
+                          href={explainLink(item, item.post_id)}
+                        >
+                          Explain
+                        </a>
+                      )}
+                    </td>
+                  </tr>
+                  {open && (
+                    <tr>
+                      <td colSpan={7}>
+                        <Receipt item={item} onToast={onToast} />
                       </td>
                     </tr>
-                    {isExpanded && (
-                      <tr>
-                        <td colSpan={7}>
-                          <pre class="json">{JSON.stringify(item, null, 2)}</pre>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })
-            )}
+                  )}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
-
-      <div class="toolbar section-gap">
-        <button
-          type="button"
-          class="btn sm"
-          disabled={offset === 0}
-          onClick={() => setOffset(Math.max(0, offset - limit))}
-        >
-          Prev
-        </button>
-        <span class="muted xs">
-          Offset {offset} · Showing {items.length}
-        </span>
-        <button
-          type="button"
-          class="btn sm"
-          disabled={!hasMore}
-          onClick={() => setOffset(offset + limit)}
-        >
-          Next
-        </button>
-      </div>
+      <Pager
+        page={page}
+        more={!!data?.hasMore || (page === 1 && merged.length > 50)}
+        count={rows.length}
+      />
     </>
   );
 }

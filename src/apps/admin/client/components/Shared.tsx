@@ -5,23 +5,15 @@ import {
   type AdminLogEntry,
   type ConfirmModalState,
   errorMessage,
-  fmtSince,
-  fmtTime,
+  jobLink,
   levelBadge,
-  navigateHash,
   postJson,
   type ToastFn,
   type ToastItem,
 } from '../api';
 
-export function TimeBadge({ value }: { value: string | number | null | undefined }) {
-  if (value === null || value === undefined || value === '') return <>—</>;
-  return (
-    <span class="mono xs" title={fmtTime(value)}>
-      {fmtSince(value)}
-    </span>
-  );
-}
+import { TimeBadge, CopyButton, Fields, RawData, Modal } from './Controls';
+export { TimeBadge, CopyButton };
 
 export function UserChip({
   telegramId,
@@ -33,15 +25,15 @@ export function UserChip({
   stopPropagation?: boolean;
 }) {
   return (
-    <span
+    <a
       class="chip"
+      href={`#users/${telegramId}`}
       onClick={(e) => {
         if (stopPropagation) e.stopPropagation();
-        navigateHash(`#users/${telegramId}`);
       }}
     >
       {label || telegramId}
-    </span>
+    </a>
   );
 }
 
@@ -55,58 +47,108 @@ export function PostChip({
   stopPropagation?: boolean;
 }) {
   return (
-    <span
+    <a
       class="chip"
+      href={`#post/${postId}`}
       onClick={(e) => {
         if (stopPropagation) e.stopPropagation();
-        navigateHash(`#post/${postId}`);
       }}
     >
       {prefix}
       {postId}
-    </span>
+    </a>
   );
+}
+
+function highlight(text: string, query: string) {
+  if (!query) return text;
+  const lower = text.toLowerCase(),
+    needle = query.toLowerCase();
+  const nodes = [];
+  let start = 0;
+  for (let index = lower.indexOf(needle); index !== -1; index = lower.indexOf(needle, start)) {
+    nodes.push(
+      text.slice(start, index),
+      <mark key={index}>{text.slice(index, index + query.length)}</mark>,
+    );
+    start = index + query.length;
+  }
+  return [...nodes, text.slice(start)];
 }
 
 export function LogList({
   entries,
   emptyText = 'No log lines found.',
   boxRef,
+  query = '',
+  wrap = false,
+  onToast,
+  onScroll,
 }: {
   entries: AdminLogEntry[];
   emptyText?: string;
   boxRef?: RefObject<HTMLDivElement | null>;
+  query?: string;
+  wrap?: boolean;
+  onToast?: ToastFn;
+  onScroll?: (box: HTMLDivElement) => void;
 }) {
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-
+  const [expanded, setExpanded] = useState<AdminLogEntry | null>(null);
   return (
-    <div class="logs-box" ref={boxRef}>
-      {entries.length === 0 ? (
+    <div
+      class={`logs-box ${wrap ? 'wrap' : ''}`}
+      ref={boxRef}
+      onScroll={(e) => onScroll?.(e.currentTarget)}
+    >
+      {!entries.length ? (
         <div class="empty">{emptyText}</div>
       ) : (
-        entries.map((entry, idx) => {
-          const key = `${entry.service}-${entry.time}-${idx}`;
-          const expanded = expandedKey === key;
+        entries.map((entry) => {
+          const open = expanded === entry;
           return (
-            <div key={key} class="log-line" onClick={() => setExpandedKey(expanded ? null : key)}>
+            <div key={entryKey(entry)} class="log-line">
               <div class="log-line-main">
                 <TimeBadge value={entry.time} />
                 <span class="badge">{entry.service}</span>
                 <span class={`badge ${levelBadge(entry.levelName)}`}>{entry.levelName}</span>
-                <span>{entry.msg}</span>
-                {entry.postId !== null && (
-                  <PostChip postId={entry.postId} prefix="post #" stopPropagation />
+                <button
+                  class="line-text"
+                  aria-expanded={open}
+                  title={entry.msg}
+                  onClick={() => setExpanded(open ? null : entry)}
+                >
+                  {highlight(entry.msg || 'Details', query)}
+                </button>
+                {entry.postId != null && <PostChip postId={entry.postId} />}
+                {entry.telegramId && <UserChip telegramId={entry.telegramId} />}
+                {entry.jobId && (
+                  <a
+                    class="truncate job-ref"
+                    href={jobLink(
+                      entry.jobId,
+                      entry.service === 'scraper' ? 'scraper' : 'telegram',
+                    )}
+                    title={entry.jobId}
+                  >
+                    {entry.jobId}
+                  </a>
                 )}
-                {entry.telegramId && (
-                  <UserChip
-                    telegramId={entry.telegramId}
-                    label={`tg ${entry.telegramId}`}
-                    stopPropagation
-                  />
-                )}
-                {entry.jobId && <span class="badge xs">job {entry.jobId}</span>}
+                <CopyButton label="Copy message" value={entry.msg} onToast={onToast} />
               </div>
-              {expanded && <pre class="json">{JSON.stringify(entry.fields, null, 2)}</pre>}
+              {open && (
+                <div class="detail-panel">
+                  <div class="field-text">
+                    {highlight(entry.msg, query)}{' '}
+                    <CopyButton
+                      label="Copy full log entry"
+                      value={JSON.stringify(entry)}
+                      onToast={onToast}
+                    />
+                  </div>
+                  <Fields value={entry.fields} />
+                  <RawData value={entry} />
+                </div>
+              )}
             </div>
           );
         })
@@ -115,38 +157,17 @@ export function LogList({
   );
 }
 
-export function CopyButton({
-  value,
-  onToast,
-}: {
-  value: string | number | null | undefined;
-  onToast: ToastFn;
-}) {
-  if (value === null || value === undefined || value === '') return null;
-  const text = String(value);
-  return (
-    <button
-      type="button"
-      class="copy-btn"
-      title="Copy"
-      onClick={async (e) => {
-        e.stopPropagation();
-        try {
-          await navigator.clipboard.writeText(text);
-          onToast(`Copied: ${text}`, 'ok');
-        } catch {
-          onToast('Clipboard unavailable', 'warn');
-        }
-      }}
-    >
-      cp
-    </button>
-  );
+// The ring buffer drops old rows. Keep keys stable even for identical lines.
+const entryIds = new WeakMap<AdminLogEntry, number>();
+let nextId = 0;
+function entryKey(entry: AdminLogEntry) {
+  if (!entryIds.has(entry)) entryIds.set(entry, ++nextId);
+  return entryIds.get(entry);
 }
 
 export function ToastStack({ toasts }: { toasts: ToastItem[] }) {
   return (
-    <div class="toast-stack">
+    <div class="toast-stack" role="status">
       {toasts.map((item) => (
         <div key={item.id} class={`toast ${item.tone ?? ''}`}>
           {item.message}
@@ -165,7 +186,7 @@ export function ConfirmModal({
 }) {
   if (!modal) return null;
   return (
-    <div class="modal-backdrop">
+    <Modal label={modal.title} onClose={onClose}>
       <div class="modal">
         <h3>{modal.title}</h3>
         <div class="muted">{modal.message}</div>
@@ -186,14 +207,14 @@ export function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
 export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   if (!open) return null;
   return (
-    <div class="modal-backdrop">
+    <Modal label="Keyboard shortcuts" onClose={onClose}>
       <div class="modal">
         <h3>Keyboard Shortcuts</h3>
         <dl class="kv">
@@ -201,10 +222,14 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
             <span class="kbd">/</span>
           </dt>
           <dd>Focus quick jump input</dd>
+          <dt>Quick jump</dt>
+          <dd>Post ID or forum URL, @name, uid:123, tg:123, job:id or scraper:job:id</dd>
           <dt>
             <span class="kbd">1</span> – <span class="kbd">7</span>
           </dt>
           <dd>Switch navigation tabs</dd>
+          <dt>↑ / ↓</dt>
+          <dd>Move through user or post results and suggestions</dd>
           <dt>
             <span class="kbd">r</span>
           </dt>
@@ -228,7 +253,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -241,7 +266,7 @@ export function LoginGate({ open, onSuccess }: { open: boolean; onSuccess: () =>
   if (!open) return null;
 
   return (
-    <div class="modal-backdrop">
+    <Modal label="Admin login">
       <form
         class="modal login-card"
         onSubmit={async (e) => {
@@ -297,6 +322,6 @@ export function LoginGate({ open, onSuccess }: { open: boolean; onSuccess: () =>
           </button>
         </div>
       </form>
-    </div>
+    </Modal>
   );
 }

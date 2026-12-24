@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, jest, test } from 'bun:test';
 
+import { parseLogLine, type createLogTailer } from '##/domain/admin/logs';
 import { AdminHttpError } from '##/domain/admin/errors';
 import type { AdminOverview } from '##/domain/admin/overview';
 
@@ -96,7 +97,7 @@ describe('admin Bun.serve app', () => {
   function startTestApp(
     config: AdminSecurityConfig,
     overrides?: {
-      createLogTailer?: () => { close: () => void };
+      createLogTailer?: typeof createLogTailer;
     },
   ) {
     const retryJobMock = jest.fn(
@@ -116,6 +117,17 @@ describe('admin Bun.serve app', () => {
       heartbeatMs: 60_000,
       deps: {
         getOverview: async () => MOCK_OVERVIEW,
+        countOutboxRows: async () => 153,
+        getOutbox: async (limit, offset) =>
+          [
+            {
+              job_id: `job-${offset}`,
+              recipe: 'test',
+              created_at: MOCK_OVERVIEW.generatedAt,
+              ageMs: 0,
+            },
+          ].slice(0, limit),
+        getNotificationPreview: async (id) => ({ text: `Post ${id}`, merit: null }),
         listNotifications: async () => ({ items: [], hasMore: false, limit: 50, offset: 0 }),
         simulatePost: async (postId) => ({
           postFound: true,
@@ -279,6 +291,65 @@ describe('admin Bun.serve app', () => {
     expect(await explainRes.json()).toMatchObject({
       verdict: { status: 'not_matched', summary: 'Explained 123 for Bob' },
     });
+  });
+
+  test('validates multi-type notification filters and pages the outbox independently of its total', async () => {
+    const { baseUrl } = startTestApp({
+      host: '127.0.0.1',
+      port: 0,
+      username: 'admin',
+      password: '',
+      allowUnauthenticated: false,
+    });
+    expect(
+      (await fetch(`${baseUrl}/api/notifications?types=merit,tracked_topic&telegramId=-10`)).status,
+    ).toBe(200);
+    expect((await fetch(`${baseUrl}/api/notifications?types=merit,unknown`)).status).toBe(400);
+    expect((await fetch(`${baseUrl}/api/notifications?telegramId=someone`)).status).toBe(400);
+    expect(
+      await (await fetch(`${baseUrl}/api/queues/outbox?offset=100&limit=50`)).json(),
+    ).toMatchObject({ total: 153, items: [{ job_id: 'job-100' }] });
+    expect(await (await fetch(`${baseUrl}/api/posts/42/preview`)).json()).toEqual({
+      text: 'Post 42',
+      merit: null,
+    });
+    expect((await fetch(`${baseUrl}/api/posts/42/preview?meritId=bad`)).status).toBe(400);
+  });
+
+  test('only broadcasts error-level log signals and keeps log contents out of the shared feed', async () => {
+    let emit: Parameters<typeof createLogTailer>[0]['onEntry'];
+    const close = jest.fn();
+    const { baseUrl } = startTestApp(
+      { host: '127.0.0.1', port: 0, username: 'admin', password: '', allowUnauthenticated: false },
+      {
+        createLogTailer: ({ onEntry }) => {
+          emit = onEntry;
+          return { close };
+        },
+      },
+    );
+    const res = await fetch(`${baseUrl}/api/stream/live`, { signal: AbortSignal.timeout(2500) });
+    const reader = res.body!.getReader();
+    try {
+      emit(parseLogLine('checker', JSON.stringify({ level: 40, msg: 'warn', time: 1000 })));
+      emit(
+        parseLogLine('checker', JSON.stringify({ level: 50, msg: 'private message', time: 2000 })),
+      );
+      emit(parseLogLine('checker', JSON.stringify({ level: 60, msg: 'fatal', time: 3000 })));
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (!buffer.includes('1970-01-01T00:00:03.000Z')) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(buffer.match(/event: log_error/g)).toHaveLength(2);
+      expect(buffer).not.toContain('private message');
+    } finally {
+      await reader.cancel();
+    }
+    await Bun.sleep(80);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   test('requires forceResetSending when retrying a job with unconfirmed sending state', async () => {

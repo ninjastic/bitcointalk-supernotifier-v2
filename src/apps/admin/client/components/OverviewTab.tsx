@@ -1,4 +1,16 @@
-import { type AdminOverview, type FeedItem, fmtAge, fmtSince, fmtTime, navigateHash } from '../api';
+import {
+  type AdminOverview,
+  type FeedItem,
+  fmtAge,
+  fmtTime,
+  fmtSince,
+  jobLink,
+  notificationTone,
+  routeParams,
+  updateFilters,
+  type AdminCacheStatus,
+} from '../api';
+import { useResource } from './Controls';
 import { PostChip, TimeBadge, UserChip } from './Shared';
 
 function HourlyChart({ series }: { series: AdminOverview['hourlySeries'] }) {
@@ -7,7 +19,7 @@ function HourlyChart({ series }: { series: AdminOverview['hourlySeries'] }) {
   const width = 680;
   const height = 140;
   const padBottom = 22;
-  const padTop = 10;
+  const padTop = 18;
   const usableH = height - padBottom - padTop;
   const slotW = width / series.length;
   const barW = Math.max(8, slotW - 5);
@@ -26,12 +38,17 @@ function HourlyChart({ series }: { series: AdminOverview['hourlySeries'] }) {
           const barH = b.total > 0 ? Math.max(3, Math.round((b.total / maxVal) * usableH)) : 1;
           const x = Math.round(i * slotW + (slotW - barW) / 2);
           const y = height - padBottom - barH;
-          const showLabel = i % 3 === 0 || i === series.length - 1;
+          const showLabel = series.length <= 12 || i % 3 === 0 || i === series.length - 1;
           return (
             <g key={b.hour}>
               <rect class="chart-bar" x={x} y={y} width={barW} height={barH} rx="2">
                 <title>{`${b.hour.slice(0, 16).replace('T', ' ')}Z: ${b.total}`}</title>
               </rect>
+              {b.total > 0 && (
+                <text x={x + barW / 2} y={y - 4} class="chart-label" text-anchor="middle">
+                  {b.total}
+                </text>
+              )}
               {showLabel && (
                 <text
                   class="chart-label"
@@ -50,16 +67,16 @@ function HourlyChart({ series }: { series: AdminOverview['hourlySeries'] }) {
   );
 }
 
-function TypeBars({ byType }: { byType: Record<string, number> }) {
+function TypeBars({ byType, range }: { range: string; byType: Record<string, number> }) {
   const entries = Object.entries(byType).toSorted((a, b) => b[1] - a[1]);
-  if (!entries.length) return <span class="muted small">No notifications in 24h</span>;
-  const maxVal = Math.max(1, entries[0][1]);
+  if (!entries.length) return <span class="muted small">No notifications in {range}</span>;
+  const total = entries.reduce((sum, [, n]) => sum + n, 0);
   return (
     <div class="bar-list">
       {entries.map(([type, count]) => {
-        const pct = Math.max(2, Math.round((count / maxVal) * 100));
+        const pct = Math.max(2, Math.round((count / total) * 100));
         return (
-          <div class="bar-row" key={type}>
+          <a class="bar-row" key={type} href={`#notifications?types=${type}&range=${range}`}>
             <span class="mono truncate" title={type}>
               {type}
             </span>
@@ -68,53 +85,12 @@ function TypeBars({ byType }: { byType: Record<string, number> }) {
                 <rect class="chart-bar" x="0" y="0" width={pct} height="8" rx="4" />
               </svg>
             </div>
-            <span class="mono xs">{count}</span>
-          </div>
+            <span class="mono xs">
+              {count} · {((count * 100) / total).toFixed(1)}%
+            </span>
+          </a>
         );
       })}
-    </div>
-  );
-}
-
-function QueueCard({
-  title,
-  queueKey,
-  queue,
-  workers,
-  showCompleted,
-}: {
-  title: string;
-  queueKey: 'telegram' | 'scraper';
-  queue: AdminOverview['queues']['telegram'];
-  workers: number | null;
-  showCompleted?: boolean;
-}) {
-  const failed = queue.counts.failed;
-  return (
-    <div class="card">
-      <div class="card-title">
-        <span>{title}</span>
-        <span class={`badge ${failed > 0 ? 'bad' : 'ok'}`}>
-          {queue.isPaused ? 'paused · ' : ''}
-          {failed} failed
-        </span>
-      </div>
-      <div class="kpi-row">
-        <span class="badge accent">wait {queue.counts.waiting}</span>
-        <span class="badge ok">active {queue.counts.active}</span>
-        <span class="badge warn">delayed {queue.counts.delayed}</span>
-        {showCompleted && <span class="badge">done {queue.counts.completed}</span>}
-      </div>
-      <div class="section-gap flex items-center gap-sm">
-        <button
-          type="button"
-          class="btn sm"
-          onClick={() => navigateHash(`#queues/${queueKey}/${failed > 0 ? 'failed' : 'waiting'}`)}
-        >
-          Inspect queue
-        </button>
-        <span class="muted xs">workers: {workers ?? '?'}</span>
-      </div>
     </div>
   );
 }
@@ -125,6 +101,15 @@ interface SubsystemPill {
   status: 'ok' | 'warn' | 'bad';
   detail: string;
   nav: string;
+}
+
+function queueDetail(queue: AdminOverview['queues']['telegram'], workers: number | null) {
+  const issues = [
+    queue.isPaused ? 'Paused' : '',
+    queue.counts.failed ? `${queue.counts.failed} failed` : '',
+    workers === 0 ? 'No workers' : '',
+  ].filter(Boolean);
+  return issues.join(' · ') || `${workers ?? '?'} workers`;
 }
 
 function buildSubsystemPills(overview: AdminOverview): SubsystemPill[] {
@@ -158,7 +143,7 @@ function buildSubsystemPills(overview: AdminOverview): SubsystemPill[] {
               ? 'warn'
               : 'ok',
       detail:
-        scraperAgeMs === null ? 'No posts ingested yet' : `Last post ${fmtAge(scraperAgeMs)} ago`,
+        scraperAgeMs === null ? 'No posts ingested yet' : `Last post ${fmtSince(latestPostAt)}`,
       nav: '#post',
     },
     {
@@ -174,7 +159,7 @@ function buildSubsystemPills(overview: AdminOverview): SubsystemPill[] {
         overview.unchecked.expiredUncheckedPosts24h > 0
           ? `${overview.unchecked.expiredUncheckedPosts24h} expired unchecked`
           : `${overview.unchecked.recentPosts.count} pending`,
-      nav: '#overview',
+      nav: '#logs/checker',
     },
     {
       key: 'outbox',
@@ -184,36 +169,28 @@ function buildSubsystemPills(overview: AdminOverview): SubsystemPill[] {
         overview.outbox.pendingCount === 0
           ? 'Clear'
           : `${overview.outbox.pendingCount} queued (${fmtAge(outboxAgeMs)})`,
-      nav: '#queues/telegram/waiting',
+      nav: '#queues?view=outbox',
     },
     {
       key: 'telegramQueue',
-      label: 'TelegramQueue',
+      label: 'Telegram',
       status:
         tg.counts.failed >= 10
           ? 'bad'
           : tg.counts.failed > 0 || tg.isPaused || overview.workers.telegramWorkers === 0
             ? 'warn'
             : 'ok',
-      detail: tg.isPaused
-        ? 'Paused'
-        : tg.counts.failed > 0
-          ? `${tg.counts.failed} failed`
-          : `${overview.workers.telegramWorkers ?? '?'} worker(s)`,
+      detail: queueDetail(tg, overview.workers.telegramWorkers),
       nav: tg.counts.failed > 0 ? '#queues/telegram/failed' : '#queues/telegram/waiting',
     },
     {
       key: 'scraperQueue',
-      label: 'ScraperQueue',
+      label: 'Scraper queue',
       status:
         sc.counts.failed > 0 || sc.isPaused || overview.workers.scraperWorkers === 0
           ? 'warn'
           : 'ok',
-      detail: sc.isPaused
-        ? 'Paused'
-        : sc.counts.failed > 0
-          ? `${sc.counts.failed} failed`
-          : `${overview.workers.scraperWorkers ?? '?'} worker(s)`,
+      detail: queueDetail(sc, overview.workers.scraperWorkers),
       nav: sc.counts.failed > 0 ? '#queues/scraper/failed' : '#queues/scraper/waiting',
     },
   ];
@@ -223,112 +200,167 @@ export function OverviewTab({
   overview,
   feed,
   feedPaused,
+  waiting,
   onTogglePause,
   onClearFeed,
 }: {
   overview: AdminOverview | null;
   feed: FeedItem[];
   feedPaused: boolean;
+  waiting: number;
   onTogglePause: () => void;
   onClearFeed: () => void;
 }) {
+  const cache = useResource<AdminCacheStatus>(
+    '/api/system/cache',
+    overview?.generatedAt.slice(0, 16) ?? '',
+  );
   if (!overview) {
     return <div class="card empty">Loading pipeline overview...</div>;
   }
 
   const subsystems = buildSubsystemPills(overview);
-  const outboxTone = subsystems.find((s) => s.key === 'outbox')?.status ?? 'ok';
-  const lat = overview.deliveryLatency1h;
 
+  if (cache.data || cache.error)
+    subsystems.push({
+      key: 'redis',
+      label: 'Redis',
+      status: cache.data?.redis.usedMemoryHuman ? 'ok' : 'warn',
+      detail: cache.data?.redis.usedMemoryHuman || 'Status unavailable',
+      nav: '#queues?view=cache',
+    });
+  const issues = subsystems.filter((s) => s.status !== 'ok');
+  const lat = overview.deliveryLatency1h;
+  const params = routeParams();
+  const hours = Number(params.get('hours')) === 6 ? 6 : 24;
+  const range = params.get('range') === '1h' ? '1h' : '24h';
+  const filter = params.get('feed') || 'all';
+  const rows = feed.filter(
+    (f) =>
+      filter === 'all' ||
+      filter === f.kind ||
+      (filter === 'failures' && ['stalled', 'failed'].includes(f.queueEvent?.event ?? '')),
+  );
+  const activity = overview.activity;
   return (
     <>
+      {issues.length > 0 && (
+        <div class="verdict-banner warn">
+          <div class="card-title">Needs attention</div>
+          <div class="kpi-row">
+            {issues.map((issue) => (
+              <a key={issue.key} class={`badge ${issue.status}`} href={issue.nav}>
+                {issue.label} · {issue.detail}
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
       <div class="health-strip">
         {subsystems.map((s) => (
-          <div key={s.key} class={`health-pill ${s.status}`} onClick={() => navigateHash(s.nav)}>
+          <a key={s.key} class={`health-pill ${s.status}`} href={s.nav}>
             <span class="h-dot" />
             <div class="flex-1">
-              <div class="small">
-                <strong>{s.label}</strong>
-              </div>
-              <div class="muted xs truncate">{s.detail}</div>
+              <strong class="small">{s.label}</strong>
+              <div class="muted xs">{s.detail}</div>
             </div>
-          </div>
+          </a>
         ))}
       </div>
-
       <div class="grid grid-4">
-        <div class="card">
+        <a class="card metric" href="#notifications?range=24h">
+          <div class="card-title">Notifications · 24h</div>
+          <div class="kpi">{activity.notificationsLast24h.total}</div>
+          <div class="muted small">{activity.notificationsLast1h.total} in the last hour</div>
+        </a>
+        <a class="card metric" href="#notifications?range=1h">
           <div class="card-title">
-            <span>Telegram Outbox</span>
-            <span class={`badge ${outboxTone}`}>
-              {overview.outbox.pendingCount === 0 ? 'clear' : 'pending'}
-            </span>
-          </div>
-          <div class="kpi">{overview.outbox.pendingCount}</div>
-          <div class="muted small section-gap">
-            Oldest age: <span class="mono">{fmtAge(overview.outbox.oldestAgeMs)}</span>
-          </div>
-        </div>
-
-        <QueueCard
-          title="TelegramQueue"
-          queueKey="telegram"
-          queue={overview.queues.telegram}
-          workers={overview.workers.telegramWorkers}
-          showCompleted
-        />
-
-        <div class="card">
-          <div class="card-title">
-            <span>Delivery Latency (1h)</span>
-            <span class="badge">{lat.sampleCount} samples</span>
-          </div>
-          <dl class="kv">
-            <dt>End-to-End p50 / p95</dt>
-            <dd>
-              {fmtAge(lat.p50EndToEndMs)} / {fmtAge(lat.p95EndToEndMs)}
-            </dd>
-            <dt>Process p50 / p95</dt>
-            <dd>
-              {fmtAge(lat.p50ProcessingMs)} / {fmtAge(lat.p95ProcessingMs)}
-            </dd>
-          </dl>
-        </div>
-
-        <div class="card">
-          <div class="card-title">
-            <span>Users</span>
-            <span class="badge">{overview.users.groups} groups</span>
+            Delivery · 1h <span>{lat.sampleCount} samples</span>
           </div>
           <div class="kpi">
-            {overview.users.active} <span class="muted small">active</span>
+            {fmtAge(lat.p95EndToEndMs)} <small class="muted small">p95</small>
           </div>
-          <div class="muted small section-gap">
-            {overview.users.blocked} blocked / {overview.users.total} total
+          <div class="muted small">
+            Median {fmtAge(lat.p50EndToEndMs)} · Process p50 / p95 {fmtAge(lat.p50ProcessingMs)} /{' '}
+            {fmtAge(lat.p95ProcessingMs)}
           </div>
-        </div>
+        </a>
+        <a class="card metric" href="#queues?view=outbox">
+          <div class="card-title">Pending outbox</div>
+          <div class="kpi">{overview.outbox.pendingCount}</div>
+          <div class="muted small">Oldest {fmtAge(overview.outbox.oldestAgeMs)}</div>
+        </a>
+        <a class="card metric" href="#users?blocked=false">
+          <div class="card-title">
+            Active accounts <span>{overview.users.groups} groups</span>
+          </div>
+          <div class="kpi">{overview.users.active}</div>
+          <div class="muted small">
+            {overview.users.blocked} blocked · {overview.users.total} total
+          </div>
+        </a>
       </div>
-
       <div class="grid grid-2 section-gap">
         <div class="card">
           <div class="card-title">
-            <span>24h Notification Throughput</span>
-            <span class="badge accent">
-              1h: {overview.activity.notificationsLast1h.total} · 24h:{' '}
-              {overview.activity.notificationsLast24h.total}
-            </span>
+            Hourly notifications · UTC
+            <select
+              value={hours}
+              aria-label="Chart hours"
+              onChange={(e) => updateFilters({ hours: e.currentTarget.value })}
+            >
+              <option value="6">6h</option>
+              <option value="24">24h</option>
+            </select>
           </div>
-          <HourlyChart series={overview.hourlySeries} />
+          <HourlyChart series={overview.hourlySeries.slice(-hours)} />
         </div>
         <div class="card">
           <div class="card-title">
-            <span>24h Breakdown by Type</span>
+            Share by type
+            <select
+              aria-label="Breakdown range"
+              value={range}
+              onChange={(e) => updateFilters({ range: e.currentTarget.value })}
+            >
+              <option>1h</option>
+              <option>24h</option>
+            </select>
           </div>
-          <TypeBars byType={overview.activity.notificationsLast24h.byType} />
+          <TypeBars
+            range={range}
+            byType={
+              range === '1h'
+                ? activity.notificationsLast1h.byType
+                : activity.notificationsLast24h.byType
+            }
+          />
         </div>
       </div>
-
       <div class="grid grid-3 section-gap">
+        <div class="card">
+          <div class="card-title">Queue activity</div>
+          {(['telegram', 'scraper'] as const).map((key) => {
+            const q = overview.queues[key];
+            return (
+              <div class="queue-summary" key={key}>
+                <strong>{key}</strong> · {overview.workers[`${key}Workers`] ?? '?'} workers{' '}
+                {q.isPaused && <span class="badge warn">Paused</span>}
+                <div class="kpi-row">
+                  {Object.entries(q.counts).map(([state, count]) => (
+                    <a
+                      key={state}
+                      class={`badge ${count && state === 'failed' ? 'bad' : state === 'active' ? 'accent' : ''}`}
+                      href={`#queues/${key}/${state}`}
+                    >
+                      {state} {count}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
         <div class="card">
           <div class="card-title">
             <span>Unchecked Backlog</span>
@@ -342,9 +374,14 @@ export function OverviewTab({
             <dt>Recent Posts (3h)</dt>
             <dd>
               {overview.unchecked.recentPosts.count}
-              {overview.unchecked.recentPosts.oldestDate
-                ? ` (oldest ${fmtSince(overview.unchecked.recentPosts.oldestDate)})`
-                : ''}
+              {overview.unchecked.recentPosts.oldestDate ? (
+                <>
+                  {' '}
+                  (oldest <TimeBadge value={overview.unchecked.recentPosts.oldestDate} />)
+                </>
+              ) : (
+                ''
+              )}
             </dd>
             <dt>Pending Topics</dt>
             <dd>{overview.unchecked.pendingTopics}</dd>
@@ -399,21 +436,24 @@ export function OverviewTab({
             <dd>{fmtTime(overview.generatedAt)}</dd>
           </dl>
         </div>
-
-        <QueueCard
-          title="ForumScraperQueue"
-          queueKey="scraper"
-          queue={overview.queues.scraper}
-          workers={overview.workers.scraperWorkers}
-        />
       </div>
 
       <div class="card section-gap">
         <div class="card-title">
-          <span>Real-Time Activity Feed</span>
+          <span>Live activity</span>
           <div class="flex gap-sm">
+            <select
+              aria-label="Activity filter"
+              value={filter}
+              onChange={(e) => updateFilters({ feed: e.currentTarget.value })}
+            >
+              <option value="all">All events</option>
+              <option value="notification">Notifications</option>
+              <option value="queue_event">Queue events</option>
+              <option value="failures">Failures</option>
+            </select>
             <button type="button" class="btn sm" onClick={onTogglePause}>
-              {feedPaused ? 'Resume' : 'Pause'}
+              {feedPaused ? `Resume (${waiting} new)` : 'Pause'}
             </button>
             <button type="button" class="btn sm" onClick={onClearFeed}>
               Clear
@@ -421,17 +461,19 @@ export function OverviewTab({
           </div>
         </div>
         <div class="feed">
-          {feed.length === 0 ? (
+          {rows.length === 0 ? (
             <div class="empty">Waiting for live notifications and queue events...</div>
           ) : (
-            feed.map((entry) => {
+            rows.map((entry) => {
               if (entry.kind === 'notification' && entry.notification) {
                 const it = entry.notification;
                 return (
-                  <div key={entry.id} class="feed-item flash">
+                  <div key={entry.id} class="feed-item console-row">
                     <TimeBadge value={it.created_at} />
-                    <span class="badge ok">notif</span>
-                    <span class="badge accent">{it.type}</span>
+
+                    <span class={`badge ${notificationTone(it.type)}`}>
+                      {it.type.replaceAll('_', ' ')}
+                    </span>
                     <span>
                       to <UserChip telegramId={it.telegram_id} label={it.username} />
                     </span>
@@ -451,14 +493,22 @@ export function OverviewTab({
                     ? 'ok'
                     : 'accent';
               return (
-                <div key={entry.id} class="feed-item flash">
+                <div key={entry.id} class="feed-item console-row">
                   <TimeBadge value={q.timestamp} />
                   <span class={`badge ${tone}`}>
                     {q.queue}:{q.event}
                   </span>
-                  {q.jobId && <span class="mono xs">{q.jobId}</span>}
+                  {q.jobId && (
+                    <a class="mono xs" href={jobLink(q.jobId, q.queue)}>
+                      {q.jobId}
+                    </a>
+                  )}
                   {q.name && <span class="muted xs">{q.name}</span>}
-                  {q.failedReason && <span class="badge bad">{q.failedReason.slice(0, 100)}</span>}
+                  {q.failedReason && (
+                    <span class="truncate failure" title={q.failedReason}>
+                      {q.failedReason}
+                    </span>
+                  )}
                 </div>
               );
             })

@@ -22,8 +22,10 @@ interface ListAdminNotificationsParams {
   limit?: number;
   offset?: number;
   type?: NotificationTypeValue;
+  types?: NotificationTypeValue[];
   postId?: number;
   user?: string;
+  telegramId?: string;
   since?: Date;
   until?: Date;
   afterCursor?: string;
@@ -70,11 +72,15 @@ export async function listAdminNotifications(params: ListAdminNotificationsParam
   const isDelta = params.afterCursor !== undefined;
 
   const predicates = [];
+  if (params.types?.length) predicates.push(inArray(notifications.type, params.types));
   if (params.type) {
     predicates.push(eq(notifications.type, params.type));
   }
   if (params.postId !== undefined && Number.isInteger(params.postId)) {
     predicates.push(sql`(${notifications.metadata}->>'post_id') = ${String(params.postId)}`);
+  }
+  if (params.telegramId !== undefined) {
+    predicates.push(eq(notifications.telegram_id, params.telegramId));
   }
   if (params.user && params.user.trim()) {
     const query = params.user.trim();
@@ -276,6 +282,27 @@ export async function listRecentPosts(options: { limit?: number; query?: string 
     archive: Boolean(row.archive),
     notificationsCount: countsByPostId.get(row.post_id) ?? 0,
   }));
+}
+
+// Expanding a receipt should not scan the queues or fetch every recipient of the post.
+export async function getNotificationPreview(postId: number, meritId?: string) {
+  const [[post], [merit]] = await Promise.all([
+    db.select({ content: posts.content }).from(posts).where(eq(posts.post_id, postId)).limit(1),
+    meritId
+      ? db
+          .select({ amount: merits.amount, sender: merits.sender, receiver: merits.receiver })
+          .from(merits)
+          .where(and(eq(merits.post_id, postId), eq(merits.id, meritId)))
+          .limit(1)
+      : [],
+  ]);
+  const text = post
+    ? preparePostMentionContent(post.content).contentWithoutQuoteHeaders.trim()
+    : null;
+  return {
+    text: text && text.length > 600 ? text.slice(0, 600) + '…' : text,
+    merit: merit ?? null,
+  };
 }
 
 export async function getAdminPostInspection(postId: number) {

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
-
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type AdminLogEntry,
   apiFetch,
@@ -9,9 +8,13 @@ import {
   isIgnoredFetchError,
   LOG_SERVICES,
   type LogFileStatus,
+  navigateHash,
+  routeParams,
+  routeWith,
   type ToastFn,
 } from '../api';
 import { LogList } from './Shared';
+import { usePreference } from './Controls';
 
 export function LogsTab({
   initialService,
@@ -26,145 +29,213 @@ export function LogsTab({
   onTogglePause: () => void;
   onToast: ToastFn;
 }) {
-  const [filters, setFilters] = useState({
-    service: initialService,
-    minLevel: 'debug',
-    query: '',
-  });
-  const [warnErrorOnly, setWarnErrorOnly] = useState(false);
+  const filters = routeParams();
+  const level = filters.get('level') || 'debug';
+  const query = filters.get('query') || '';
+  const [serviceDraft, setServiceDraft] = useState(initialService);
+  const [levelDraft, setLevelDraft] = useState(level);
+  useLayoutEffect(() => {
+    setServiceDraft(initialService);
+    setLevelDraft(level);
+  }, [initialService, level, query]);
   const [entries, setEntries] = useState<AdminLogEntry[]>([]);
   const [files, setFiles] = useState<LogFileStatus[]>([]);
-  const boxRef = useRef<HTMLDivElement | null>(null);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-
-  useEffect(() => {
-    setFilters((prev) =>
-      prev.service === initialService ? prev : { ...prev, service: initialService },
-    );
-  }, [initialService]);
-
-  const effectiveLevel = warnErrorOnly ? 'warn' : filters.minLevel;
-
+  const [wrap, toggleWrap] = usePreference('wrapLogs');
+  const [follow, setFollow] = useState(true);
+  const [pending, setPending] = useState(0);
+  const [status, setStatus] = useState('Connecting');
+  const buffer = useRef<AdminLogEntry[]>([]);
+  const box = useRef<HTMLDivElement>(null);
+  const hold = useRef(false);
+  hold.current = paused || !follow;
+  const path = new URLSearchParams({ services: initialService, minLevel: level, query }).toString();
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams({
-      services: filters.service,
-      minLevel: effectiveLevel,
-      limit: '250',
+    buffer.current = [];
+    setPending(0);
+    setStatus('Connecting');
+    let initial: AdminLogEntry[] | null = [];
+    const append = (entry: AdminLogEntry) => {
+      if (hold.current) {
+        buffer.current = [...buffer.current, entry].slice(-500);
+        setPending((n) => n + 1);
+      } else setEntries((prev) => [...prev, entry].slice(-500));
+    };
+    const stream = new EventSource('/api/stream/logs?' + path);
+    stream.addEventListener('open', () => setStatus('Live'));
+    stream.addEventListener('error', () => setStatus('Reconnecting'));
+    stream.addEventListener('log', (event) => {
+      try {
+        if (controller.signal.aborted) return;
+        const entry = JSON.parse(event.data) as AdminLogEntry;
+        if (initial) initial = [...initial, entry].slice(-500);
+        else append(entry);
+      } catch {
+        /* Ignore incomplete events. */
+      }
     });
-    if (filters.query) params.set('query', filters.query);
-
     void apiFetch<{ entries: AdminLogEntry[]; files: LogFileStatus[] }>(
-      `/api/logs?${params.toString()}`,
+      '/api/logs?limit=250&' + path,
       { signal: controller.signal },
     )
       .then((data) => {
-        setEntries(data.entries);
+        if (controller.signal.aborted) return;
         setFiles(data.files);
+        setEntries(data.entries);
+        const seen = new Set(data.entries.map((e) => JSON.stringify(e)));
+        initial = initial?.filter((e) => !seen.has(JSON.stringify(e))) ?? [];
       })
       .catch((err) => {
-        if (!isIgnoredFetchError(err)) {
-          onToast(`Failed to load logs: ${errorMessage(err)}`, 'bad');
-        }
+        if (!isIgnoredFetchError(err)) onToast(errorMessage(err), 'bad');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) initial?.forEach(append);
+        initial = null;
       });
-
-    const streamParams = new URLSearchParams({
-      services: filters.service,
-      minLevel: effectiveLevel,
-    });
-    if (filters.query) streamParams.set('query', filters.query);
-    const es = new EventSource(`/api/stream/logs?${streamParams.toString()}`);
-
-    es.addEventListener('log', (evt) => {
-      if (pausedRef.current) return;
-      try {
-        const entry = JSON.parse((evt as MessageEvent).data) as AdminLogEntry;
-        setEntries((prev) => [...prev, entry].slice(-500));
-      } catch {
-        // ignore malformed log chunk
-      }
-    });
-
     return () => {
       controller.abort();
-      es.close();
+      stream.close();
     };
-  }, [filters.service, effectiveLevel, filters.query, refreshKey, onToast]);
-
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box || paused) return;
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-    if (nearBottom) box.scrollTop = box.scrollHeight;
-  }, [entries, paused]);
-
+  }, [path, refreshKey, onToast]);
+  useLayoutEffect(() => {
+    if (paused || !follow) return;
+    if (buffer.current.length) {
+      const batch = buffer.current;
+      buffer.current = [];
+      setPending(0);
+      setEntries((prev) => [...prev, ...batch].slice(-500));
+    }
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [entries, paused, follow]);
+  const latest = () => {
+    setFollow(true);
+    if (paused) onTogglePause();
+  };
   return (
     <>
       <form
         class="toolbar"
+        key={path}
         onSubmit={(e) => {
           e.preventDefault();
           const data = new FormData(e.currentTarget);
-          setFilters({
-            service: String(data.get('services') ?? 'all'),
-            minLevel: String(data.get('minLevel') ?? 'debug'),
-            query: String(data.get('query') ?? '').trim(),
-          });
+          navigateHash(
+            routeWith('#logs/' + data.get('service'), {
+              level: String(data.get('level')),
+              query: String(data.get('query')).trim(),
+            }),
+          );
         }}
       >
-        <select key={filters.service} name="services" defaultValue={filters.service}>
+        <select
+          name="service"
+          aria-label="Service"
+          value={serviceDraft}
+          onChange={(e) => setServiceDraft(e.currentTarget.value)}
+        >
           {LOG_SERVICES.map((s) => (
             <option key={s} value={s}>
               {s}
             </option>
           ))}
         </select>
-        <select name="minLevel" defaultValue={filters.minLevel}>
-          {['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((lv) => (
-            <option key={lv} value={lv}>
-              {lv}+
+        <select
+          name="level"
+          aria-label="Minimum severity"
+          value={levelDraft}
+          onChange={(e) => setLevelDraft(e.currentTarget.value)}
+        >
+          {['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map((l) => (
+            <option key={l} value={l}>
+              {l}+
             </option>
           ))}
         </select>
-        <input name="query" placeholder="Search text, post_id, telegram_id" class="input-lg" />
-        <button class="btn primary" type="submit">
-          Apply
+        <input
+          name="query"
+          placeholder="Text, post, user or job ID"
+          class="input-lg"
+          defaultValue={query}
+        />
+        <button class="btn primary">Apply</button>
+        {['warn', 'error'].map((l) => (
+          <button
+            type="button"
+            class={`btn sm ${level === l ? 'active' : ''}`}
+            key={l}
+            onClick={() =>
+              navigateHash(
+                routeWith('#logs/' + initialService, { level: level === l ? 'debug' : l, query }),
+              )
+            }
+          >
+            {l}+
+          </button>
+        ))}
+        <button class="btn sm" type="button" onClick={() => navigateHash('#logs')}>
+          Reset
         </button>
         <button
-          class={`btn ${warnErrorOnly ? 'warn' : ''}`}
-          type="button"
-          onClick={() => setWarnErrorOnly((v) => !v)}
-        >
-          Warn/Err only
-        </button>
-        <button class="btn" type="button" onClick={onTogglePause}>
-          {paused ? 'Resume' : 'Pause'}
-        </button>
-        <button
-          class="btn"
+          class="btn sm ml-auto"
           type="button"
           onClick={() => {
             exportLogsJsonl(entries);
-            onToast(`Exported ${entries.length} log line(s)`, 'ok');
+            onToast(`Exported ${entries.length} lines`, 'ok');
           }}
         >
           Export JSONL
         </button>
-        <button class="btn" type="button" onClick={() => setEntries([])}>
+        <button
+          class="btn sm"
+          type="button"
+          onClick={() => {
+            setEntries([]);
+            buffer.current = [];
+            setPending(0);
+          }}
+        >
           Clear
         </button>
       </form>
-
       <div class="kpi-row mb-md">
         {files.map((f) => (
-          <span key={f.service} class={`badge ${f.exists ? 'ok' : ''}`}>
-            {f.service}: {f.exists ? fmtBytes(f.sizeBytes) : 'missing'}
-          </span>
+          <button
+            key={f.service}
+            class={`btn sm ${f.exists ? '' : 'warn'}`}
+            onClick={() => navigateHash(routeWith('#logs/' + f.service, { level, query }))}
+          >
+            {f.service} · {f.exists ? fmtBytes(f.sizeBytes) : 'missing'}
+          </button>
         ))}
       </div>
-
-      <LogList entries={entries} emptyText="No log lines found." boxRef={boxRef} />
+      <div class="toolbar">
+        <span class={`badge ${status === 'Live' ? 'ok' : 'warn'}`}>{status}</span>
+        <span class="muted xs">{entries.length} lines</span>
+        <button class="btn sm" onClick={paused ? latest : onTogglePause}>
+          {paused ? 'Resume' : 'Pause'}
+        </button>
+        <label>
+          <input type="checkbox" checked={follow} onChange={() => setFollow(!follow)} /> Follow live
+        </label>
+        <label>
+          <input type="checkbox" checked={wrap} onChange={toggleWrap} /> Wrap
+        </label>
+        {(!follow || paused) && (
+          <button class="btn primary sm" onClick={latest}>
+            Jump to latest · {pending} new {pending > 500 ? '(last 500 kept)' : ''}
+          </button>
+        )}
+      </div>
+      <LogList
+        entries={entries}
+        boxRef={box}
+        query={query}
+        wrap={wrap}
+        onToast={onToast}
+        onScroll={(el) => {
+          if (follow && el.scrollHeight - el.scrollTop - el.clientHeight > 80) setFollow(false);
+        }}
+      />
     </>
   );
 }

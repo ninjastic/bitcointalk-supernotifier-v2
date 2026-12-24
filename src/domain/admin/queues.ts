@@ -1,5 +1,5 @@
 import type { Job } from 'bullmq';
-import { asc } from 'drizzle-orm';
+import { asc, count } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { telegramOutbox } from '##/platform/db/schema';
@@ -164,21 +164,28 @@ export async function findTelegramQueueJobsForPost(postId: number): Promise<Seri
 export async function getQueueJobsSnapshot(
   queueKey: AdminQueueKey,
   state: AdminQueueJobState,
-  options: { start?: number; limit?: number; search?: string } = {},
+  options: { start?: number; scan?: number; limit?: number; search?: string } = {},
 ) {
   const queue = getQueueByKey(queueKey);
   const start = Math.max(0, Math.floor(options.start ?? 0));
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 50)));
+  const scan = Math.max(0, Math.floor(options.scan ?? 0));
   const searchLower = (options.search ?? '').trim().toLowerCase();
 
   const [counts, isPaused, rawJobs] = await Promise.all([
     queue.getJobCounts('waiting', 'active', 'delayed', 'completed', 'failed'),
     queue.isPaused(),
-    queue.getJobs([state], searchLower ? 0 : start, searchLower ? 499 : start + limit - 1, false),
+    queue.getJobs(
+      [state],
+      searchLower ? scan : start,
+      searchLower ? scan + 499 : start + limit - 1,
+      false,
+    ),
   ]);
 
   let jobs = rawJobs.filter(Boolean).map((job) => serializeJob(job, state));
 
+  let matchedCount = counts[state] ?? 0;
   if (searchLower) {
     jobs = jobs.filter((job) => {
       if (job.id.toLowerCase().includes(searchLower)) return true;
@@ -195,6 +202,7 @@ export async function getQueueJobsSnapshot(
       if (job.dataSummary.author?.toLowerCase().includes(searchLower)) return true;
       return false;
     });
+    matchedCount = jobs.length;
     jobs = jobs.slice(start, start + limit);
   }
 
@@ -213,10 +221,17 @@ export async function getQueueJobsSnapshot(
     start,
     limit,
     jobs,
+    matchedCount,
+    searchLimited: Boolean(searchLower && (counts[state] ?? 0) > scan + 500),
   };
 }
 
-export async function getOutboxRows(limit = 100) {
+export async function countOutboxRows() {
+  const [row] = await db.select({ total: count() }).from(telegramOutbox);
+  return row.total;
+}
+
+export async function getOutboxRows(limit = 100, offset = 0) {
   const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
   const rows = await db
     .select({
@@ -226,6 +241,7 @@ export async function getOutboxRows(limit = 100) {
     })
     .from(telegramOutbox)
     .orderBy(asc(telegramOutbox.created_at), asc(telegramOutbox.job_id))
+    .offset(Math.max(0, offset))
     .limit(safeLimit);
 
   return rows.map((row) => ({

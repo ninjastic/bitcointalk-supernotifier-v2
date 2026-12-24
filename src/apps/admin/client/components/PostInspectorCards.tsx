@@ -1,6 +1,10 @@
+import { useState } from 'preact/hooks';
+import { Fields } from './Controls';
 import {
   fmtAge,
-  fmtSince,
+  explainLink,
+  jobLink,
+  notificationTone,
   navigateHash,
   type PostInspectionData,
   type PostSimulationResult,
@@ -10,6 +14,10 @@ import {
 import { CopyButton, TimeBadge, UserChip } from './Shared';
 
 export function SimulationCard({ simResult }: { simResult: PostSimulationResult }) {
+  const [filter, setFilter] = useState('all');
+  const rows = simResult.recipients
+    .filter((r) => filter === 'all' || r.status === filter)
+    .toSorted((a, b) => Number(a.status === 'delivered') - Number(b.status === 'delivered'));
   return (
     <div class="card section-gap">
       <div class="card-title">
@@ -31,6 +39,17 @@ export function SimulationCard({ simResult }: { simResult: PostSimulationResult 
           )}
         </div>
       </div>
+      <div class="subtabs">
+        {['all', 'missed', 'failed', 'extra_delivered', 'in_flight', 'delivered'].map((s) => (
+          <button
+            key={s}
+            class={`btn sm ${filter === s ? 'active' : ''}`}
+            onClick={() => setFilter(s)}
+          >
+            {s.replaceAll('_', ' ')}
+          </button>
+        ))}
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -44,14 +63,14 @@ export function SimulationCard({ simResult }: { simResult: PostSimulationResult 
             </tr>
           </thead>
           <tbody>
-            {simResult.recipients.length === 0 ? (
+            {rows.length === 0 ? (
               <tr>
                 <td colSpan={6} class="empty">
-                  No expected or delivered recipients for this post.
+                  No recipients in this view.
                 </td>
               </tr>
             ) : (
-              simResult.recipients.map((r) => (
+              rows.map((r) => (
                 <tr key={`${r.telegram_id}-${r.status}`}>
                   <td>
                     <span class={`badge ${verdictTone(r.status)}`}>{r.status}</span>
@@ -67,7 +86,7 @@ export function SimulationCard({ simResult }: { simResult: PostSimulationResult 
                   </td>
                   <td class="mono xs">{r.deliveredType ?? r.queueState ?? '—'}</td>
                   <td class="mono xs">
-                    {r.failedReason ?? (r.deliveredAt ? fmtSince(r.deliveredAt) : '—')}
+                    {r.failedReason ?? (r.deliveredAt ? <TimeBadge value={r.deliveredAt} /> : '—')}
                   </td>
                   <td>
                     <button
@@ -130,7 +149,11 @@ export function PostMeritsCard({
                   <button
                     type="button"
                     class="btn sm"
-                    onClick={() => navigateHash(`#explain-merit/${postId}/uid:${m.receiver_uid}`)}
+                    onClick={() =>
+                      navigateHash(
+                        `#explain-merit/${postId}/uid:${m.receiver_uid}?meritId=${encodeURIComponent(m.id)}`,
+                      )
+                    }
                   >
                     Explain Merit
                   </button>
@@ -183,7 +206,9 @@ export function PostNotifiedUsersCard({
                     <TimeBadge value={u.created_at} />
                   </td>
                   <td>
-                    <span class="badge accent">{u.type}</span>
+                    <span class={`badge ${notificationTone(u.type)}`}>
+                      {u.type.replaceAll('_', ' ')}
+                    </span>
                   </td>
                   <td>
                     <UserChip telegramId={u.telegram_id} label={u.username} />
@@ -195,11 +220,7 @@ export function PostNotifiedUsersCard({
                     <button
                       type="button"
                       class="btn sm"
-                      onClick={() =>
-                        navigateHash(
-                          `#${u.type === 'merit' ? 'explain-merit' : 'explain'}/${postId}/${u.telegram_id}`,
-                        )
-                      }
+                      onClick={() => navigateHash(explainLink(u, postId))}
                     >
                       Explain
                     </button>
@@ -261,13 +282,13 @@ export function PostDeliveryJobsCard({
                   <span class="badge">bullmq</span>
                 </td>
                 <td class="mono xs">
-                  {j.id} <CopyButton value={j.id} onToast={onToast} />
+                  <a href={jobLink(j.id)}>{j.id}</a> <CopyButton value={j.id} onToast={onToast} />
                 </td>
                 <td class="mono xs">{j.name}</td>
                 <td>
                   <span class={`badge ${j.state === 'failed' ? 'bad' : 'warn'}`}>{j.state}</span>
                 </td>
-                <td class="mono xs">{j.failedReason ?? JSON.stringify(j.progress)}</td>
+                <td class="mono xs">{j.failedReason ?? <Fields value={j.progress} />}</td>
               </tr>
             ))}
           </tbody>
