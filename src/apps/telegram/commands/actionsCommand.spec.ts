@@ -30,13 +30,14 @@ const post = {
 
 afterEach(() => jest.restoreAllMocks());
 
-function setup() {
+function setup({ failDelete = false } = {}) {
   const calls: Array<{ method: string; payload: any }> = [];
   const bot = new Bot<IMenuContext>('123:test', {
     botInfo: { id: 123, is_bot: true, first_name: 'Bot', username: 'test_bot' } as never,
   });
   bot.api.config.use(async (_prev, method, payload) => {
     calls.push({ method, payload });
+    if (failDelete && method === 'deleteMessage') throw new Error('Cannot delete message');
     return { ok: true, result: true } as never;
   });
   handleNotificationActions(bot);
@@ -83,6 +84,7 @@ test('post reply shows six actions in the same thread and tracks the saved autho
     ['🚫 Ignore author', '✍️ Track author'],
     ['🚫 Ignore topic', '📗 Track topic'],
     ['🚫 Ignore board', '🗂️ Track board'],
+    ['✖️ Close'],
   ]);
   await click(rows[0][1].callback_data);
   expect(lookup).toHaveBeenLastCalledWith('701', post.id);
@@ -92,6 +94,30 @@ test('post reply shows six actions in the same thread and tracks the saved autho
     only_topics: false,
   });
   expect(calls.at(-1)?.payload.text).toContain('Now tracking author TryNinja');
+});
+
+test('Close deletes only the quick actions message without looking up the post again', async () => {
+  const { calls, command, click, lookup } = setup();
+  await command();
+  const [close] = calls[0].payload.reply_markup.inline_keyboard.at(-1);
+  await click(close.callback_data);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(calls.map(({ method }) => method)).toEqual([
+    'sendMessage',
+    'answerCallbackQuery',
+    'deleteMessage',
+  ]);
+  expect(calls[2].payload).toMatchObject({ chat_id: 701, message_id: 17 });
+});
+
+test('Close removes the buttons if Telegram refuses to delete the message', async () => {
+  const { calls, click } = setup({ failDelete: true });
+  await click('actions:close');
+  expect(calls.at(-1)).toMatchObject({
+    method: 'editMessageReplyMarkup',
+    payload: { chat_id: 701, message_id: 17 },
+  });
+  expect(calls.at(-1)?.payload.reply_markup).toBeUndefined();
 });
 
 test('ignoring a board targets only that board and handles duplicates', async () => {
@@ -113,7 +139,7 @@ test('missing board is omitted and stale buttons cannot save a rule', async () =
   await command();
   expect(calls[0].payload.text).toContain('>A different subject</a>');
   expect(calls[0].payload.text).not.toContain('🗂️');
-  expect(calls[0].payload.reply_markup.inline_keyboard.map((row) => row.length)).toEqual([2, 2]);
+  expect(calls[0].payload.reply_markup.inline_keyboard.map((row) => row.length)).toEqual([2, 2, 1]);
   await click(`actions:${post.id}:ignore:board`);
   expect(save).not.toHaveBeenCalled();
   expect(calls.at(-1)?.payload.text).toContain('unavailable');
@@ -153,7 +179,7 @@ test('the matching phrase comes first and only that chat subscription is removed
   expect(calls.at(-1)?.payload.text).toContain('unavailable');
   await command();
   expect(calls.at(-1)?.payload.text).toContain('no longer track');
-  expect(calls.at(-1)?.payload.reply_markup.inline_keyboard).toHaveLength(3);
+  expect(calls.at(-1)?.payload.reply_markup.inline_keyboard).toHaveLength(4);
 });
 
 test('tracked author and ignored board offer removal, preserving topics-only for undo', async () => {

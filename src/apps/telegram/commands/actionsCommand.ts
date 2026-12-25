@@ -192,6 +192,7 @@ export function handleNotificationActions(bot: Bot<IMenuContext>) {
         ),
       ),
     );
+    keyboard.row().text('✖️ Close', 'actions:close');
     const topicUrl = `https://bitcointalk.org/index.php?topic=${post.topicId}.0`;
     const message = [
       '<b>Quick actions</b>',
@@ -212,6 +213,11 @@ export function handleNotificationActions(bot: Bot<IMenuContext>) {
       link_preview_options: { is_disabled: true },
       reply_markup: keyboard,
     });
+  });
+
+  bot.callbackQuery('actions:close', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ctx.deleteMessage().catch(() => ctx.editMessageReplyMarkup());
   });
 
   bot.callbackQuery(button, async (ctx) => {
