@@ -111,6 +111,7 @@ export async function listAdminNotifications(params: ListAdminNotificationsParam
     }
   }
 
+  const meritId = sql`(${notifications.metadata}->>'merit_id')`;
   const base = db
     .select({
       id: notifications.id,
@@ -121,9 +122,19 @@ export async function listAdminNotifications(params: ListAdminNotificationsParam
       created_at: notifications.created_at,
       created_at_cursor: sql<string>`to_char(${notifications.created_at}, 'YYYY-MM-DD"T"HH24:MI:SS.US')`,
       username: users.username,
+      meritDate: merits.date,
     })
     .from(notifications)
     .leftJoin(users, eq(notifications.telegram_id, users.telegram_id))
+    .leftJoin(
+      merits,
+      and(
+        eq(notifications.type, 'merit'),
+        // Guard the UUID cast so malformed metadata cannot break the log.
+        sql`${merits.id} = CASE WHEN ${meritId} ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+          THEN ${meritId}::uuid END`,
+      ),
+    )
     .orderBy(
       isDelta ? asc(notifications.created_at) : desc(notifications.created_at),
       isDelta ? asc(notifications.id) : desc(notifications.id),
@@ -174,7 +185,7 @@ export async function listAdminNotifications(params: ListAdminNotificationsParam
   const items: AdminNotificationItem[] = sliced.map((row) => {
     const postId = extractPostId(row.metadata);
     const post = postId !== null ? (postsById.get(postId) ?? null) : null;
-    const notifMs = row.created_at.getTime();
+    const eventDate = row.type === 'merit' ? row.meritDate : post?.date;
     return {
       id: row.id,
       telegram_id: row.telegram_id,
@@ -196,7 +207,9 @@ export async function listAdminNotifications(params: ListAdminNotificationsParam
             created_at: post.created_at.toISOString(),
           }
         : null,
-      deliveryLatencyMs: post ? Math.max(0, notifMs - post.date.getTime()) : null,
+      deliveryLatencyMs: eventDate
+        ? Math.max(0, row.created_at.getTime() - eventDate.getTime())
+        : null,
     };
   });
 

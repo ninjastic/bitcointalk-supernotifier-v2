@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { telegramTopicRegressions } from './telegram-topic-regressions';
 import { addIgnoredTopic, removeIgnoredTopic } from '##/domain/tracking/ignored-topics';
 import { QueueEvents, Worker } from 'bullmq';
+import { listAdminNotifications } from '##/domain/admin/notifications';
 import { db, pool } from '##/platform/db/client';
 import { getRedisConfig } from '##/platform/cache/cache';
 import { api } from '##/platform/forum/http';
@@ -597,6 +598,30 @@ async function simplex() {
   }
 }
 
+async function adminNotificationLag() {
+  await pool.query(`
+    INSERT INTO posts(post_id, topic_id, title, author, author_uid, content, date)
+    VALUES (5001, 13, 'Old post', 'Author', 10, 'Text', now() - interval '30 days');
+    WITH award AS (
+      INSERT INTO merits(amount, sender, sender_uid, receiver, receiver_uid, date, post_id, topic_id)
+      VALUES (1, 'Sender', 20, 'Author', 10, now() - interval '5 seconds', 5001, 13)
+      RETURNING id
+    )
+    INSERT INTO notifications(telegram_id, type, metadata)
+    SELECT 42, 'merit', jsonb_build_object('post_id', 5001, 'merit_id', id) FROM award;
+    INSERT INTO notifications(telegram_id, type, metadata) VALUES
+      (42, 'merit', '{"post_id":5001,"merit_id":"invalid"}'),
+      (42, 'post_mention', '{"post_id":5001}');
+  `);
+  const { items } = await listAdminNotifications({ postId: 5001 });
+  assert.equal(items.length, 3);
+  for (const item of items) {
+    if (item.type === 'post_mention') assert.equal(item.deliveryLatencyMs, 30 * 86400000);
+    else if (item.metadata.merit_id === 'invalid') assert.equal(item.deliveryLatencyMs, null);
+    else assert.equal(item.deliveryLatencyMs, 5000);
+  }
+}
+
 export async function notificationRegressions() {
   try {
     await telegramTopicRegressions();
@@ -607,6 +632,7 @@ export async function notificationRegressions() {
     await delivery();
     await simplex();
     await concurrentTracking();
+    await adminNotificationLag();
   } finally {
     await Promise.all([
       getForumScraperQueue().close(),

@@ -319,7 +319,11 @@ export function NotificationsTab({
                       ) : (
                         <span
                           class={`badge ${lag >= 60000 ? 'bad' : lag >= 10000 ? 'warn' : 'ok'}`}
-                          title="From forum publication to notification receipt"
+                          title={
+                            item.type === 'merit'
+                              ? 'From merit award to notification receipt'
+                              : 'From forum publication to notification receipt'
+                          }
                         >
                           {fmtAge(lag)}
                         </span>
