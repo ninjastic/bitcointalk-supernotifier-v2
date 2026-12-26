@@ -280,8 +280,8 @@ export function PostInspectorTab({
                     <span class="badge accent">{post.isTopicOp ? 'Topic starter' : 'Reply'}</span>
                     <span class={`badge ${post.versionsCount ? 'violet' : ''}`}>
                       {post.versionsCount
-                        ? `Edited · ${post.versionsCount} versions`
-                        : 'No recorded edits'}
+                        ? `${post.versionsCount} pending edit checks`
+                        : 'No pending edit checks'}
                     </span>
                   </div>
                   <Timeline detail={detail} />

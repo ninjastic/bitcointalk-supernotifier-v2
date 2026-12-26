@@ -1,8 +1,11 @@
+import { telegramFresh } from './freshness';
+import { retentionLive, type Transaction } from '##/domain/posts/retention';
 import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '##/platform/db/client';
 import {
   posts,
   postsVersions,
+  postMentionInputs,
   topics,
   merits,
   modlog,
@@ -26,9 +29,34 @@ interface CheckedSources {
   modlogId?: string;
 }
 
+// Both consumers need the original snapshot. Retain only the short-lived
+// deduplication key once both have finished.
+export async function acknowledgeInputs(
+  tx: Pick<typeof db, 'update'>,
+  ids: string[],
+  channel: 'telegram' | 'simplex',
+) {
+  if (!ids.length) return;
+  const t = postMentionInputs;
+  const other = channel === 'telegram' ? t.simplex_pending : t.telegram_pending;
+  await tx
+    .update(t)
+    .set({
+      [channel + '_pending']: false,
+      new_title: sql`CASE WHEN ${other} THEN ${t.new_title} ELSE '' END`,
+      new_content: sql`CASE WHEN ${other} THEN ${t.new_content} ELSE '' END`,
+    })
+    .where(inArray(t.id, ids));
+}
+
 // A source may be acknowledged only once all its recipient jobs are durable.
-export async function commitNotifications(jobs: PendingNotification[], sources: CheckedSources) {
-  await db.transaction(async (tx) => {
+export async function commitNotifications(
+  jobs: PendingNotification[],
+  sources: CheckedSources,
+  connection: Transaction | typeof db = db,
+) {
+  jobs = jobs.filter((job) => telegramFresh(job.recipe, job.payload));
+  await connection.transaction(async (tx) => {
     for (let i = 0; i < jobs.length; i += 250) {
       await tx
         .insert(telegramOutbox)
@@ -42,10 +70,12 @@ export async function commitNotifications(jobs: PendingNotification[], sources: 
         .where(inArray(posts.post_id, sources.postIds));
     }
     if (sources.versionIds?.length) {
-      await tx
-        .update(postsVersions)
-        .set({ checked: true, updated_at: sql`${postsVersions.updated_at}` })
-        .where(inArray(postsVersions.id, sources.versionIds));
+      if (retentionLive()) await acknowledgeInputs(tx, sources.versionIds, 'telegram');
+      else
+        await tx
+          .update(postsVersions)
+          .set({ checked: true, updated_at: sql`${postsVersions.updated_at}` })
+          .where(inArray(postsVersions.id, sources.versionIds));
     }
     if (sources.topicIds?.length) {
       await tx
@@ -77,13 +107,15 @@ export async function dispatchNotifications(): Promise<void> {
   if (!rows.length) return;
 
   // Keep stable BullMQ IDs across a partial add or a crash before DELETE.
-  await getTelegramQueue().addBulk(
-    rows.map((row) => ({
-      name: row.recipe as RecipeNames,
-      data: row.payload as RecipeMetadata[RecipeNames],
-      opts: { jobId: row.job_id },
-    })),
-  );
+  const current = rows.filter((row) => telegramFresh(row.recipe, row.payload));
+  if (current.length)
+    await getTelegramQueue().addBulk(
+      current.map((row) => ({
+        name: row.recipe as RecipeNames,
+        data: row.payload as RecipeMetadata[RecipeNames],
+        opts: { jobId: row.job_id },
+      })),
+    );
   await db.delete(telegramOutbox).where(
     inArray(
       telegramOutbox.job_id,
@@ -91,7 +123,11 @@ export async function dispatchNotifications(): Promise<void> {
     ),
   );
   logger.info(
-    { dispatched: rows.length, jobIds: rows.slice(0, 50).map((row) => row.job_id) },
+    {
+      dispatched: current.length,
+      expired: rows.length - current.length,
+      jobIds: rows.slice(0, 50).map((row) => row.job_id),
+    },
     'Dispatched outbox notifications to TelegramQueue',
   );
 }

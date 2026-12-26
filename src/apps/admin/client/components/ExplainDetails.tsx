@@ -175,9 +175,7 @@ export function ExplainPostView({
           <p>
             {p.author} · {p.board_name || 'Board'} #{p.board_id ?? '—'}
           </p>
-          <span class="muted small">
-            {p.versionsCount} versions · {p.uncheckedVersionsCount} unchecked
-          </span>
+          <span class="muted small">{p.uncheckedVersionsCount} pending edit checks</span>
         </div>
         <div class="card">
           <div class="card-title">User settings</div>

@@ -13,15 +13,24 @@ import {
 } from '##/domain/notifications/telegram-topics';
 import logger from '##/platform/logger';
 
+import { telegramFresh } from '##/domain/notifications/freshness';
+class ExpiredAlert extends Error {}
+function ensureFresh(job?: DeliveryJob) {
+  if (job?.data !== undefined && !telegramFresh(job.name, job.data)) throw new ExpiredAlert();
+}
 class BlockedRecipient extends Error {}
 
 export async function runTelegramJob<T>(job: DeliveryJob, run: () => Promise<T>) {
   try {
+    if ((job.progress as { state?: string })?.state !== 'sent') ensureFresh(job);
     return await run();
   } catch (error) {
-    if (!(error instanceof BlockedRecipient)) throw error;
+    if (!(error instanceof BlockedRecipient || error instanceof ExpiredAlert)) throw error;
 
-    const result = { status: 'skipped', reason: 'user_blocked' } as const;
+    const result = {
+      status: 'skipped',
+      reason: error instanceof ExpiredAlert ? 'expired' : 'user_blocked',
+    } as const;
     await job.updateProgress({ state: result.status, reason: result.reason });
     logger.info({ jobName: job.name, reason: result.reason }, 'Telegram notification skipped');
     return result;
@@ -178,7 +187,10 @@ type SendTelegramMessageOptions = NonNullable<
   Parameters<TelegramBot['instance']['api']['sendMessage']>[2]
 >;
 
-export type DeliveryJob = Pick<Job, 'progress' | 'updateProgress'> & { name?: string };
+export type DeliveryJob = Pick<Job, 'progress' | 'updateProgress'> & {
+  name?: string;
+  data?: unknown;
+};
 
 function missingThread(error: unknown): boolean {
   const err = error as { error_code?: number; description?: string };
@@ -227,6 +239,7 @@ export async function sendRichTelegramMessage(
       : undefined;
 
   function send(thread?: number) {
+    ensureFresh(job);
     const params = thread ? { ...options, message_thread_id: thread } : options;
     return user?.enable_new_notifications
       ? bot.instance.api.sendRichMessage(chatId, { html, skip_entity_detection: true }, params)
@@ -274,7 +287,7 @@ export async function sendRichTelegramMessage(
     sent = await deliver();
   } catch (error) {
     // Topic recreation may already have recorded the block.
-    if (error instanceof BlockedRecipient) throw error;
+    if (error instanceof BlockedRecipient || error instanceof ExpiredAlert) throw error;
     const err = error as {
       error_code?: number;
       response?: { error_code?: number; status?: number };

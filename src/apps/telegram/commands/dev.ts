@@ -26,6 +26,7 @@ async function devCommand(ctx: CommandContext<IMenuContext>): Promise<void> {
     receiver: 'TryNinja',
     receiver_uid: 557798,
     checked: false,
+    imported: false,
     created_at: now,
     updated_at: now,
   };

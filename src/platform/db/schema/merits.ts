@@ -29,6 +29,7 @@ export const merits = pgTable(
       .references(() => posts.post_id, { onUpdate: 'cascade', onDelete: 'cascade' }),
     topic_id: integer('topic_id').notNull(),
     checked: boolean('checked').default(false).notNull(),
+    imported: boolean('imported').default(false).notNull(),
     created_at: timestamp('created_at').defaultNow().notNull(),
     updated_at: timestamp('updated_at')
       .defaultNow()
@@ -45,6 +46,7 @@ export const merits = pgTable(
     index('merits_unchecked_idx')
       .on(table.date)
       .where(sql`${table.checked} = false`),
+    index('merits_post_id_idx').on(table.post_id),
     index('merits_updated_at_id_idx').on(table.updated_at, table.id),
   ],
 );

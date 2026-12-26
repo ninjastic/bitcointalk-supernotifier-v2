@@ -385,7 +385,7 @@ export function OverviewTab({
             </dd>
             <dt>Pending Topics</dt>
             <dd>{overview.unchecked.pendingTopics}</dd>
-            <dt>Post Versions</dt>
+            <dt>Pending edit mentions</dt>
             <dd>{overview.unchecked.postVersions}</dd>
             <dt>Merits (24h)</dt>
             <dd>{overview.unchecked.merits}</dd>

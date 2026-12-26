@@ -26,6 +26,9 @@ export async function withTestServices(test: (postgres: string) => Promise<void>
     const redisPort = service('redis:alpine', 6379);
     Object.assign(process.env, {
       NODE_ENV: 'test',
+      POST_RETENTION: 'legacy',
+      POST_CAPTURE_ENABLED: 'false',
+      POST_ARCHIVE_TOKEN: '',
       HEARTBEAT_MERITS: '',
       HEARTBEAT_POSTS: '',
       POSTGRES_HOST: '127.0.0.1',

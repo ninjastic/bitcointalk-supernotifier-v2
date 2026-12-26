@@ -23,7 +23,9 @@ export function fingerprintModlog(
 }
 
 export async function scrapeModLog(): Promise<number> {
+  const started = new Date();
   const response = await api.get('modlog.php');
+  const observedAt = response.config.observedAt ?? started;
   const $ = load(response.data);
   const logs = $('#helpmain > ul > li').toArray();
 
@@ -85,7 +87,9 @@ export async function scrapeModLog(): Promise<number> {
     }
 
     if (newLogs.length) {
-      await tx.insert(modlog).values(newLogs.map(({ entry }) => entry));
+      // An overlap with the previous poll bounds the age of undated entries.
+      const alert_since = state && newLogs.length < parsedLogs.length ? state.updated_at : null;
+      await tx.insert(modlog).values(newLogs.map(({ entry }) => ({ ...entry, alert_since })));
     }
 
     await tx
@@ -93,13 +97,13 @@ export async function scrapeModLog(): Promise<number> {
       .values({
         id: 1,
         fingerprints: currentFingerprints,
-        updated_at: new Date(),
+        updated_at: observedAt,
       })
       .onConflictDoUpdate({
         target: modlogScrapeState.id,
         set: {
           fingerprints: currentFingerprints,
-          updated_at: new Date(),
+          updated_at: observedAt,
         },
       });
 

@@ -2,9 +2,10 @@ import type { estypes } from '@elastic/elasticsearch';
 import type { NewPost, Post } from '##/platform/db/types';
 import type { FindPostsESConditions, PostFromES } from '##/platform/elastic/posts-search';
 
-import { sub } from 'date-fns';
+import { windows } from '##/domain/notifications/freshness';
 import { and, asc, desc, eq, gt, gte, inArray, lt, lte, sql } from 'drizzle-orm';
 
+import { retentionLive } from './retention';
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
 import { posts, topics } from '##/platform/db/schema';
@@ -13,6 +14,7 @@ import {
   findPostsByTopicIdES,
   findPostsES,
   findPostsFromListES,
+  hiddenPosts,
 } from '##/platform/elastic/posts-search';
 import { addForumScraperJob } from '##/platform/queues/forum-scraper';
 
@@ -57,23 +59,6 @@ export async function savePostCached(data: NewPost): Promise<Post> {
   return saved;
 }
 
-export async function updatePost(data: NewPost): Promise<Post | undefined> {
-  const normalized: NewPost = { ...data, date: toDate(data.date) };
-  const existing = await findOnePostByPostId(normalized.post_id);
-  if (existing) {
-    const [updated] = await db
-      .update(posts)
-      .set(normalized)
-      .where(eq(posts.post_id, normalized.post_id))
-      .returning();
-    await cache.save(`post:${normalized.post_id}`, updated, 'EX', 300);
-  } else {
-    const saved = await savePost(normalized);
-    await cache.save(`post:${normalized.post_id}`, saved, 'EX', 300);
-  }
-  return existing;
-}
-
 export async function findPostTopic(postId: number) {
   const [row] = await db
     .select({ topic_id: posts.topic_id })
@@ -89,6 +74,9 @@ export async function findOnePostByPostId(postId: number): Promise<Post | undefi
 }
 
 export async function findLatestUncheckedPosts(limit?: number): Promise<Post[]> {
+  const cutoff = new Date(Date.now() - windows.post);
+  await db.execute(sql`UPDATE posts SET checked=true WHERE post_id IN (
+    SELECT post_id FROM posts WHERE NOT checked AND NOT archive AND date<=${cutoff} LIMIT 500)`);
   const baseQuery = db
     .select()
     .from(posts)
@@ -96,7 +84,8 @@ export async function findLatestUncheckedPosts(limit?: number): Promise<Post[]> 
       and(
         eq(posts.checked, false),
         eq(posts.archive, false),
-        gte(posts.date, sub(new Date(), { hours: 3 })),
+        gt(posts.date, cutoff),
+        lte(posts.date, new Date()),
       ),
     )
     .orderBy(desc(posts.post_id));
@@ -178,9 +167,11 @@ export async function getPost(params: {
       true,
     );
     if (scrapedPost) {
-      post = await savePost(scrapedPost);
+      post = retentionLive()
+        ? await findOnePostByPostId(params.postId)
+        : await savePost(scrapedPost);
     }
-    if (scrapedTopic) {
+    if (scrapedTopic && !retentionLive()) {
       await db.insert(topics).values(scrapedTopic);
     }
   }
@@ -213,6 +204,7 @@ export async function getPostsFromListES(idList: number[]) {
       archive: post.archive,
       created_at: post.created_at,
       updated_at: post.updated_at,
+      ...(retentionLive() ? { matched_scope: 'latest', deleted_at: post.deleted_at ?? null } : {}),
     };
   });
 }
@@ -221,7 +213,7 @@ export async function getPostsFromTopicIdES(topicId: number) {
   const results = await findPostsByTopicIdES(topicId);
 
   return results.hits.hits.map((post) => {
-    const postData = post._source;
+    const postData = retentionLive() ? { ...post._source, ...post._source.latest } : post._source;
     return {
       post_id: postData.post_id,
       topic_id: postData.topic_id,
@@ -234,6 +226,9 @@ export async function getPostsFromTopicIdES(topicId: number) {
       archive: postData.archive,
       created_at: postData.created_at,
       updated_at: postData.updated_at,
+      ...(retentionLive()
+        ? { matched_scope: 'latest', deleted_at: postData.deleted_at ?? null }
+        : {}),
     };
   });
 }
@@ -263,6 +258,7 @@ export async function getPostsBoards({
     query: {
       bool: {
         must: [{ range: { date: { from, to } } }],
+        must_not: hiddenPosts(),
       },
     },
     aggs: {

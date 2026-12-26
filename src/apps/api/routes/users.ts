@@ -1,6 +1,7 @@
 import type { estypes } from '@elastic/elasticsearch';
 import type { Request, Response } from 'express';
-import type { PostFromES } from '##/platform/elastic/posts-search';
+import { createHash } from 'node:crypto';
+import { hiddenPosts, type PostFromES } from '##/platform/elastic/posts-search';
 
 import { addMinutes, endOfDay, endOfHour, startOfDay, sub } from 'date-fns';
 import { Router } from 'express';
@@ -24,7 +25,8 @@ export async function getTopicsUnique({
   from?: string;
   to?: string;
 }): Promise<{ unique_topics: number }> {
-  const cacheKey = `users:Topics:${author_uid}:${from}:${to}`;
+  const visibility = hiddenPosts();
+  const cacheKey = `users:Topics:${createHash('sha256').update(JSON.stringify(visibility)).digest('hex')}:${author_uid}:${from}:${to}`;
   const cachedData = await cache.recover<{ unique_topics: number }>(cacheKey);
   if (cachedData) {
     return cachedData;
@@ -36,6 +38,7 @@ export async function getTopicsUnique({
     size: 0,
     query: {
       bool: {
+        must_not: visibility,
         must: [
           { match: { author_uid } },
           { range: { date: { gte: from || undefined, lte: to || undefined } } },
@@ -67,7 +70,8 @@ export async function getUserTopTopics({
   limit?: number;
 }): Promise<Array<{ title: string; topic_id: number; count: number }>> {
   const actualLimit = Math.min(limit || 5, 10);
-  const cacheKey = `userTopTopics:${author_uid}:${from}:${to}:${actualLimit}`;
+  const visibility = hiddenPosts();
+  const cacheKey = `userTopTopics:${createHash('sha256').update(JSON.stringify(visibility)).digest('hex')}:${author_uid}:${from}:${to}:${actualLimit}`;
   const cachedData =
     await cache.recover<Array<{ title: string; topic_id: number; count: number }>>(cacheKey);
   if (cachedData) {
@@ -80,6 +84,7 @@ export async function getUserTopTopics({
     track_total_hits: true,
     query: {
       bool: {
+        must_not: visibility,
         must: [
           { term: { author_uid: { value: author_uid } } },
           { range: { date: { gte: from, lte: to } } },

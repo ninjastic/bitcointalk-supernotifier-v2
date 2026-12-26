@@ -27,7 +27,9 @@ describe('modlog scraper', () => {
         </ul>
       </div>
     `;
-    jest.spyOn(api, 'get').mockResolvedValue({ data: html } as never);
+    const observedAt = new Date('2026-12-25T10:00:00Z');
+    const previous = new Date('2026-12-25T09:55:00Z');
+    jest.spyOn(api, 'get').mockResolvedValue({ data: html, config: { observedAt } } as never);
 
     const oldFp = fingerprintModlog({
       type: 'remove_topic',
@@ -49,7 +51,9 @@ describe('modlog scraper', () => {
       select: jest.fn().mockReturnValue({
         from: jest.fn().mockReturnValue({
           where: jest.fn().mockReturnValue({
-            limit: jest.fn().mockResolvedValue([{ id: 1, fingerprints: [oldFp] }]),
+            limit: jest
+              .fn()
+              .mockResolvedValue([{ id: 1, fingerprints: [oldFp], updated_at: previous }]),
           }),
         }),
       }),
@@ -73,10 +77,11 @@ describe('modlog scraper', () => {
     const insertedCount = await scrapeModLog();
     expect(insertedCount).toBe(1);
     expect(insertCalls).toHaveLength(2);
-    expect((insertCalls[0].values as Array<{ topic_id: number }>)[0].topic_id).toBe(100);
+    expect(insertCalls[0].values).toMatchObject([{ topic_id: 100, alert_since: previous }]);
     expect(insertCalls[1].values).toMatchObject({
       id: 1,
       fingerprints: [newFp, oldFp],
+      updated_at: observedAt,
     });
     expect(insertCalls[1].onConflict).toBeDefined();
   });

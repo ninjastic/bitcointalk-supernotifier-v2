@@ -8,7 +8,10 @@ import Joi from 'joi';
 
 import { getBoardChildIds, getBoardsList } from '##/domain/posts/boards';
 import { findAllPostsHistoryES, findOnePostHistory } from '##/domain/posts/history';
-import { getPostsFromListES, searchPostsES } from '##/domain/posts/posts';
+import { visible, timeline } from '##/domain/posts/captures';
+import { retentionLive } from '##/domain/posts/retention';
+import { hiddenPosts, postSearchQuery, versionScope } from '##/platform/elastic/posts-search';
+import { findPostTopic, getPostsFromListES, searchPostsES } from '##/domain/posts/posts';
 import { cache } from '##/platform/cache/cache';
 import { getElasticClient } from '##/platform/elastic/client';
 import logger from '##/platform/logger';
@@ -23,6 +26,10 @@ postsRouter.get(
       author: Joi.string().allow('', null),
       content: Joi.string().allow('', null),
       title: Joi.string().allow('', null),
+      scope: Joi.valid('any', 'original', 'latest'),
+      status: Joi.valid('all', 'active', 'deleted'),
+      only_original: Joi.valid('true', 'false'),
+      only_deleted: Joi.valid('true', 'false'),
       topic_id: Joi.number().allow('', null),
       board: Joi.number().allow('', null),
       child_boards: Joi.string().allow('1', '0', 'true', 'false').insensitive(),
@@ -53,9 +60,29 @@ postsRouter.get(
 
       const posts = results.hits.hits.map((post) => {
         const boardName = boards.find((board) => board.board_id === post._source.board_id)?.name;
-        const postData = { ...post._source, board_name: boardName };
+        const matches = post.matched_queries;
+        const scope = versionScope(query);
+        const latest =
+          retentionLive() &&
+          (scope === 'latest' ||
+            (scope === 'any' &&
+              (!post._source.has_latest_override ||
+                (Array.isArray(matches)
+                  ? matches.includes('latest')
+                  : matches?.latest !== undefined))));
+        const postData = {
+          ...post._source,
+          ...(latest ? post._source.latest : {}),
+          board_name: boardName,
+        };
 
         return {
+          ...(retentionLive()
+            ? {
+                matched_scope: latest ? 'latest' : 'original',
+                deleted_at: postData.deleted_at ?? null,
+              }
+            : {}),
           post_id: postData.post_id,
           topic_id: postData.topic_id,
           author: postData.author,
@@ -92,6 +119,11 @@ postsRouter.get(
   '/authors',
   asyncHandler(async (request: Request, response: Response) => {
     const schemaValidation = Joi.object({
+      scope: Joi.valid('any', 'original', 'latest'),
+      status: Joi.valid('all', 'active', 'deleted'),
+      only_original: Joi.valid('true', 'false'),
+      only_deleted: Joi.valid('true', 'false'),
+      title: Joi.string(),
       author: Joi.string(),
       content: Joi.string(),
       topic_id: Joi.number(),
@@ -113,63 +145,13 @@ postsRouter.get(
     }
 
     try {
-      const {
-        author,
-        author_uid,
-        content,
-        topic_id,
-        board,
-        child_boards,
-        last,
-        after,
-        after_date,
-        before_date,
-        limit,
-      } = request.query as unknown as FindPostsESConditions;
-
-      const must: estypes.QueryDslQueryContainer[] = [];
-
-      if (author) {
-        must.push({ term: { author: { value: author, case_insensitive: true } } });
-      }
-      if (author_uid) {
-        must.push({ match: { author_uid } });
-      }
-      if (content) {
-        must.push({ match: { content: { query: content, minimum_should_match: '100%' } } });
-      }
-      if (topic_id) {
-        must.push({ match: { topic_id } });
-      }
-      if (last || after) {
-        must.push({
-          range: {
-            post_id: {
-              gt: Number(after) ? after : undefined,
-              lt: Number(last) ? last : undefined,
-            },
-          },
-        });
-      }
-      if (after_date || before_date) {
-        must.push({
-          range: { date: { gte: after_date || undefined, lte: before_date || undefined } },
-        });
-      }
-      if (board) {
-        if (child_boards && (child_boards === '1' || child_boards.toLowerCase() === 'true')) {
-          const boardsIdList = await getBoardChildIds(board);
-          must.push({ terms: { board_id: boardsIdList } });
-        } else {
-          must.push({ terms: { board_id: [board] } });
-        }
-      }
-
+      const filters = request.query as unknown as FindPostsESConditions;
+      const { limit } = filters;
       const results = await getElasticClient().search({
         index: 'posts',
         track_total_hits: true,
         size: 0,
-        query: { bool: { must } },
+        query: await postSearchQuery(filters, getBoardChildIds),
         aggs: {
           authors: {
             terms: {
@@ -320,11 +302,9 @@ postsRouter.get(
         track_total_hits: true,
         size: 0,
         query: {
-          range: {
-            date: {
-              from: query.from,
-              to: query.to,
-            },
+          bool: {
+            must: [{ range: { date: { from: query.from, to: query.to } } }],
+            must_not: hiddenPosts(),
           },
         },
         aggs: {
@@ -401,7 +381,7 @@ postsRouter.get(
         index: 'posts',
         size: 0,
         track_total_hits: true,
-        query: { bool: { must: matches } },
+        query: { bool: { must: matches, must_not: hiddenPosts() } },
         aggs: {
           topics: {
             terms: {
@@ -484,6 +464,7 @@ postsRouter.get(
         track_total_hits: true,
         query: {
           bool: {
+            must_not: hiddenPosts(),
             must: [{ range: { date: { gte: query.from, lte: query.to } } }],
           },
         },
@@ -575,6 +556,7 @@ postsRouter.get(
         track_total_hits: true,
         query: {
           bool: {
+            must_not: hiddenPosts(),
             must: [{ range: { date: { gte: settings.from, lte: settings.to } } }],
           },
         },
@@ -667,6 +649,30 @@ postsRouter.get(
 
     try {
       const postId = Number(request.params.post_id);
+      const parent = await findPostTopic(postId);
+      if (!parent || !visible({ post_id: postId, topic_id: parent.topic_id }))
+        return response.sendStatus(404);
+      if (retentionLive()) {
+        const data = await timeline(postId);
+        if (!data) return response.sendStatus(404);
+        return response.json({
+          result: 'success',
+          message: null,
+          data: {
+            next_check: null,
+            post_history: data.archives.map((c) => ({
+              id: c.id,
+              post_id: postId,
+              title: c.title,
+              content: c.content,
+              source: c.source,
+              created_at: c.archived_at,
+              date: data.date,
+              deleted: false,
+            })),
+          },
+        });
+      }
       const postHistory = await findOnePostHistory({ post_id: postId, version: 1 });
 
       let sanitized: Record<string, unknown> | null = null;

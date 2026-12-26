@@ -138,6 +138,9 @@ export function evaluateMeritsForUser(
           ? 'User has no forum user_id configured'
           : `Merit receiver_uid (${merit.receiver_uid}) does not match user user_id (${user.user_id})`,
       );
+    } else if (merit.imported) {
+      status = 'suppressed';
+      reasons.push('Imported merits never trigger notifications.');
     } else if (user.blocked || user.is_group || !user.enable_merits) {
       status = 'suppressed';
       if (user.blocked) reasons.push('User is marked blocked');
@@ -145,6 +148,8 @@ export function evaluateMeritsForUser(
       if (!user.enable_merits) reasons.push('enable_merits is disabled');
     } else {
       status = 'would_notify_not_sent';
+      if (Date.now() >= +merit.date + TWENTY_FOUR_HOURS_MS)
+        reasons.push('Merit alerts expire 24 hours after the transaction.');
       if (!merit.checked) {
         reasons.push('Merit has checked=false (not yet processed by checkMerits).');
       }

@@ -1,4 +1,8 @@
-import { and, asc, gt, gte, or } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, or } from 'drizzle-orm';
+import { fresh } from '##/domain/notifications/freshness';
+import { acknowledgeInputs } from '##/domain/notifications/outbox';
+import { retentionLive } from '##/domain/posts/retention';
+import { pendingMentions } from '##/domain/posts/checkers/inputs';
 import { load } from 'cheerio';
 import { sub } from 'date-fns';
 import pluralize from 'pluralize';
@@ -17,6 +21,26 @@ import { LastCheckedType, NotificationType } from './db';
 function sponsorFooter(contactId: number) {
   const phrase = getSponsorPhrase('simplex', contactId);
   return phrase ? `\n\n${phrase}` : '';
+}
+
+// Resolve the immutable source time on reconnect, including old SQLite receipts.
+export async function retryStillFresh(key: string) {
+  const [kind, , id] = key.split(':');
+  if (kind === 'postNotification' && /^\d+$/.test(id)) {
+    const [post] = await db
+      .select({ date: postsTable.date })
+      .from(postsTable)
+      .where(eq(postsTable.post_id, Number(id)));
+    return fresh('simplex', post?.date);
+  }
+  if (kind === 'meritNotification' && /^[a-f\d-]{36}$/i.test(id)) {
+    const [merit] = await db
+      .select({ date: meritsTable.date })
+      .from(meritsTable)
+      .where(eq(meritsTable.id, id));
+    return fresh('merit', merit?.date);
+  }
+  return false;
 }
 
 class Checker {
@@ -69,16 +93,25 @@ class Checker {
 
     const redis = getRedisClient();
 
-    const posts = await db
-      .select()
-      .from(postsTable)
-      .where(
-        and(
-          or(gt(postsTable.post_id, this.lastPostId), gte(postsTable.created_at, since)),
-          gte(postsTable.date, sub(new Date(), { minutes: 30 })),
-        ),
-      )
-      .orderBy(asc(postsTable.post_id));
+    const inputs = retentionLive() ? await pendingMentions(undefined, 'simplex') : [];
+    const posts = retentionLive()
+      ? inputs.map((v) => ({
+          ...v.post,
+          content: v.new_content ?? v.post.content,
+          title: v.new_title ?? v.post.title,
+          initial: v.initial,
+        }))
+      : await db
+          .select()
+          .from(postsTable)
+          .where(
+            and(
+              eq(postsTable.archive, false),
+              or(gt(postsTable.post_id, this.lastPostId), gte(postsTable.updated_at, since)),
+              gte(postsTable.date, sub(new Date(), { minutes: 30 })),
+            ),
+          )
+          .orderBy(asc(postsTable.post_id));
 
     const twentyFourHoursAgo = sub(new Date(), { hours: 24 });
     if (this.lastMeritDate < twentyFourHoursAgo) {
@@ -91,6 +124,7 @@ class Checker {
 
     const merits = await db.query.merits.findMany({
       where: and(
+        eq(meritsTable.imported, false),
         gte(meritsTable.date, twentyFourHoursAgo),
         or(gt(meritsTable.date, this.lastMeritDate), gte(meritsTable.created_at, since)),
       ),
@@ -111,6 +145,7 @@ class Checker {
     const notifiedSet = new Set<string>();
 
     for (const post of posts) {
+      if (!fresh('simplex', post.date)) continue;
       logger.debug(`Checking post ${post.post_id}`);
       const ignoringPostAuthor = ignoredUsers.filter(
         (ignoredUser) => ignoredUser.username.toLowerCase() === post.author.toLowerCase(),
@@ -149,6 +184,7 @@ class Checker {
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
+        if (!fresh('simplex', post.date)) continue;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({
@@ -171,6 +207,7 @@ class Checker {
         notifiedSet.add(`${user.contact_id}:${post.post_id}`);
       }
 
+      if ('initial' in post && !post.initial) continue;
       for (const trackedUser of trackedUsers) {
         if (post.author.toLowerCase() !== trackedUser.username.toLowerCase()) continue;
         const user = await this.simpleX.db.getUser(trackedUser.contact_id);
@@ -195,6 +232,7 @@ class Checker {
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
+        if (!fresh('simplex', post.date)) continue;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({
@@ -241,6 +279,7 @@ class Checker {
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
+        if (!fresh('simplex', post.date)) continue;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({
@@ -289,6 +328,7 @@ class Checker {
         }* \n\n${postUrl}\n\n_${this.filterPostContent(post.content).substring(0, 150).trim()}..._${sponsorFooter(
           user.contact_id,
         )}`;
+        if (!fresh('simplex', post.date)) continue;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({
@@ -312,7 +352,13 @@ class Checker {
       }
     }
 
-    if (posts.length > 0) {
+    if (inputs.length)
+      await acknowledgeInputs(
+        db,
+        inputs.map((v) => v.id),
+        'simplex',
+      );
+    if (!retentionLive() && posts.length > 0) {
       this.lastPostId = Math.max(this.lastPostId, posts[posts.length - 1].post_id);
       await this.simpleX.db.updateLastChecked({
         type: LastCheckedType.POST_ID,
@@ -341,6 +387,7 @@ class Checker {
         const messageText = `⭐️ Received *${merit.amount}* ${pluralize('merit', merit.amount)} by *${
           merit.sender
         }* for *${merit.post.title}* \n\n${postUrl}${sponsorFooter(user.contact_id)}`;
+        if (!fresh('merit', merit.date)) continue;
         const msg = await this.simpleX.sendMessage(user.contact_id, messageText);
         if (msg.sent) {
           await this.simpleX.db.createNotification({

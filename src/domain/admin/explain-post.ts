@@ -1,3 +1,4 @@
+import { pendingMentions } from '##/domain/posts/checkers/inputs';
 import {
   type ExplainMatcherResult,
   type AdvancedRule,
@@ -10,7 +11,7 @@ import {
   evaluateAdvancedMatchRule,
   evaluateAutoTrackRule,
 } from '##/domain/posts/checkers/rules';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { notificationDedupeKey, NotificationType } from '##/domain/notifications/notifications';
 import { getBoardsByIdMap } from '##/domain/posts/boards';
@@ -28,7 +29,7 @@ import { findTrackedTopicUsers } from '##/domain/tracking/tracked-topics';
 import { findTrackedUsersByTelegramId } from '##/domain/tracking/tracked-users';
 import { findIgnoredUsersByTelegramId } from '##/domain/users/ignored-users';
 import { db } from '##/platform/db/client';
-import { posts, postsVersions, topics, trackedTopics } from '##/platform/db/schema';
+import { posts, topics, trackedTopics } from '##/platform/db/schema';
 import type {
   IgnoredBoard,
   IgnoredTopic,
@@ -209,6 +210,8 @@ function synthesizePostVerdict(params: {
   if (winner) {
     const likelyCauses: string[] = [];
     if (post.archive) likelyCauses.push('Post is marked archive=true (skipped by checker).');
+    if (Date.now() >= +post.date + THREE_HOURS_MS)
+      likelyCauses.push('Post alerts expired three hours after publication.');
     if (!post.checked) likelyCauses.push('Post has checked=false (not yet processed by checker).');
     if (exceededThreeHourWindowAtScrape) {
       likelyCauses.push(
@@ -391,11 +394,7 @@ export async function explainPostNotification(params: {
   ] = await Promise.all([
     getBoardsByIdMap(),
     db.select().from(topics).where(eq(topics.topic_id, post.topic_id)).limit(1),
-    db
-      .select()
-      .from(postsVersions)
-      .where(eq(postsVersions.post_id, post.post_id))
-      .orderBy(desc(postsVersions.created_at)),
+    pendingMentions(post.post_id),
     findIgnoredUsersByTelegramId(user.telegram_id),
     findIgnoredTopicsByTelegramId(user.telegram_id),
     findIgnoredBoardsByTelegramId(user.telegram_id),

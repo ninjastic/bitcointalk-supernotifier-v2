@@ -1,12 +1,14 @@
 import { afterCursor } from './cursor';
-import type { Client } from '@elastic/elasticsearch';
+import type { Client, estypes } from '@elastic/elasticsearch';
 import type { Database } from '##/platform/db/client';
 
 import { load } from 'cheerio';
-import { asc, gt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
-import { posts } from '##/platform/db/schema';
+import { extractImageUrl } from '##/domain/posts/copy';
+import { retentionSync } from '##/domain/posts/retention';
+import { posts, postsLatest, postSearchPending } from '##/platform/db/schema';
 import { isValidPostgresInt } from '##/platform/forum/utils';
 import baseLogger from '##/platform/logger';
 
@@ -40,7 +42,85 @@ interface PostSyncRow {
   date: Date;
   board_id: number | null;
   updated_at: string;
+  deleted_at: Date | null;
+  search_revision: number;
+  latestTitle: string | null;
+  latestContent: string | null;
+  meritRows?: { amount: number }[] | null;
+  starter?: boolean;
 }
+const copyMapping: Record<string, estypes.MappingProperty> = {
+  title: { type: 'text', fields: { keyword: { type: 'keyword' } } },
+  content: { type: 'text', analyzer: 'html_strip' },
+  content_without_quotes: { type: 'text', analyzer: 'html_strip' },
+  urls: {
+    type: 'text',
+    analyzer: 'url_analyzer',
+    fields: { keyword: { type: 'keyword', ignore_above: 256 } },
+  },
+  image_urls: {
+    type: 'text',
+    analyzer: 'url_analyzer',
+    fields: { keyword: { type: 'keyword', ignore_above: 256 } },
+  },
+  quotes: {
+    type: 'nested',
+    properties: {
+      author: {
+        type: 'keyword',
+        fields: { lowercase: { type: 'keyword', normalizer: 'lowercase_normalizer' } },
+      },
+      content: { type: 'text', analyzer: 'html_strip' },
+      topic_id: { type: 'integer' },
+      post_id: { type: 'integer' },
+    },
+  },
+};
+const projectionMapping: Record<string, estypes.MappingProperty> = {
+  deleted_at: { type: 'date' },
+  search_revision: { type: 'integer' },
+  has_latest_override: { type: 'boolean' },
+  latest: {
+    type: 'object',
+    properties: copyMapping,
+  },
+};
+
+const columns = {
+  post_id: posts.post_id,
+  topic_id: posts.topic_id,
+  title: posts.title,
+  author: posts.author,
+  author_uid: posts.author_uid,
+  content: posts.content,
+  date: posts.date,
+  board_id: posts.board_id,
+  updated_at: sql<string>`${posts.updated_at}::text`,
+  deleted_at: posts.deleted_at,
+  search_revision: posts.search_revision,
+  latestTitle: postsLatest.title,
+  latestContent: postsLatest.content,
+};
+
+// Include creation data in the same PostgreSQL snapshot as the text.
+// Only an upsert uses these fields. Normal updates preserve the other pipelines' writes.
+function projectionColumns() {
+  if (!retentionSync()) return columns;
+  return {
+    ...columns,
+    starter: sql<boolean>`EXISTS(SELECT FROM topics t WHERE t.post_id=${posts.post_id})`,
+    meritRows: sql<{ amount: number }[] | null>`(SELECT json_agg(m ORDER BY m.date,m.id) FROM
+      (SELECT id,amount,sender,sender_uid,receiver,receiver_uid,date FROM merits WHERE post_id=${posts.post_id}) m)`,
+  };
+}
+
+const updateProjection = `
+  if (ctx._source.search_revision != null && ctx._source.search_revision > params.doc.search_revision) {
+    ctx.op = 'noop';
+  } else {
+    ctx._source.putAll(params.doc);
+    if (!params.doc.has_latest_override) ctx._source.remove('latest');
+  }`;
 
 export class SyncPostsPipeline {
   private readonly logger = baseLogger.child({ pipeline: 'syncPostsPipeline' });
@@ -61,10 +141,28 @@ export class SyncPostsPipeline {
     try {
       await this.setupElasticsearchTemplate();
       await this.createOrUpdateIndex();
-      return await this.syncPosts(bootstrap, lastPostId);
+      if (process.env.POST_RETENTION === 'shadow') {
+        const saved = await this.db.execute<{ reconciled_indices: string | null }>(
+          sql`SELECT reconciled_indices FROM post_import_state WHERE id=1`,
+        );
+        const identity = saved.rows[0]?.reconciled_indices;
+        const settings = await this.esClient.indices.getSettings({
+          index: this.INDEX_NAME,
+          name: 'index.uuid',
+        });
+        const uuid = settings[this.INDEX_NAME]?.settings?.index?.uuid;
+        if (
+          (!identity || JSON.parse(identity).posts !== uuid) &&
+          !(bootstrap && (await this.esClient.count({ index: this.INDEX_NAME })).count === 0)
+        )
+          throw new Error('Reconcile existing Originals before shadow synchronization');
+      }
+      const state = await this.syncPosts(bootstrap, lastPostId);
+      if (retentionSync()) await this.syncPending();
+      return state;
     } catch (error) {
       this.logger.error({ error }, 'Error during synchronization');
-      if (bootstrap) throw error;
+      if (bootstrap || process.env.POST_RETENTION === 'shadow') throw error;
       return undefined;
     }
   }
@@ -116,28 +214,15 @@ export class SyncPostsPipeline {
         },
         mappings: {
           properties: {
+            ...projectionMapping,
             post_id: { type: 'integer' },
             topic_id: { type: 'integer' },
-            title: { type: 'text', fields: { keyword: { type: 'keyword' } } },
+            ...copyMapping,
             author: {
               type: 'keyword',
               fields: { lowercase: { type: 'keyword', normalizer: 'lowercase_normalizer' } },
             },
             author_uid: { type: 'integer' },
-            content: { type: 'text', analyzer: 'html_strip' },
-            content_without_quotes: { type: 'text', analyzer: 'html_strip' },
-            quotes: {
-              type: 'nested',
-              properties: {
-                author: {
-                  type: 'keyword',
-                  fields: { lowercase: { type: 'keyword', normalizer: 'lowercase_normalizer' } },
-                },
-                content: { type: 'text', analyzer: 'html_strip' },
-                topic_id: { type: 'integer' },
-                post_id: { type: 'integer' },
-              },
-            },
             date: { type: 'date' },
             board_id: { type: 'integer' },
             merits: {
@@ -198,16 +283,6 @@ export class SyncPostsPipeline {
                 created_at: { type: 'date' },
               },
             },
-            urls: {
-              type: 'text',
-              analyzer: 'url_analyzer',
-              fields: { keyword: { type: 'keyword', ignore_above: 256 } },
-            },
-            image_urls: {
-              type: 'text',
-              analyzer: 'url_analyzer',
-              fields: { keyword: { type: 'keyword', ignore_above: 256 } },
-            },
             is_topic_starter: { type: 'boolean' },
             updated_at: { type: 'date' },
           },
@@ -231,6 +306,10 @@ export class SyncPostsPipeline {
       } else {
         this.logger.debug(`Index '${this.INDEX_NAME}' already exists.`);
       }
+      await this.esClient.indices.putMapping({
+        index: this.INDEX_NAME,
+        properties: projectionMapping,
+      });
       // The API reads "posts". Leave existing indices and aliases in place.
       if (!(await this.esClient.indices.exists({ index: 'posts' }))) {
         await this.esClient.indices.putAlias({ index: this.INDEX_NAME, name: 'posts' });
@@ -283,6 +362,7 @@ export class SyncPostsPipeline {
       const postUrl = quoteHeader.find('a').attr('href');
       if (!postUrl) return;
 
+      if (!URL.canParse(postUrl)) return;
       const url = new URL(postUrl);
       const topicParam = url.searchParams.get('topic');
       const hashPart = url.hash;
@@ -315,15 +395,7 @@ export class SyncPostsPipeline {
       if (src.startsWith('https://bitcointalk.org/Smileys/')) return;
 
       if (src.startsWith('https://ip.bitcointalk.org/')) {
-        const urlObj = new URL(src);
-        const imageUrl = urlObj.searchParams.get('u');
-        if (imageUrl) src = imageUrl;
-
-        try {
-          src = imageUrl ? decodeURIComponent(imageUrl) : src;
-        } catch {
-          this.logger.warn({ src }, '[SyncPosts] Invalid decodeURIComponent image url');
-        }
+        src = extractImageUrl(src);
       }
 
       if (src.length >= 256) return;
@@ -345,37 +417,110 @@ export class SyncPostsPipeline {
     };
   }
 
+  private operation(post: PostSyncRow): unknown[] {
+    const {
+      latestTitle,
+      latestContent,
+      deleted_at,
+      search_revision,
+      meritRows,
+      starter,
+      ...original
+    } = post;
+    const root = {
+      ...original,
+      ...this.extractPostContent(post.content),
+      updated_at: new Date(post.updated_at).toISOString(),
+    };
+    const action = {
+      update: { _index: this.INDEX_NAME, _id: String(post.post_id), retry_on_conflict: 3 },
+    };
+    if (!retentionSync()) return [action, { doc: root, doc_as_upsert: true }];
+    const hasOverride = latestTitle !== null || latestContent !== null;
+    const doc = {
+      ...root,
+      deleted_at,
+      search_revision,
+      has_latest_override: hasOverride,
+      latest: hasOverride
+        ? {
+            title: latestTitle ?? post.title,
+            ...this.extractPostContent(latestContent ?? post.content),
+          }
+        : undefined,
+    };
+    const upsert = {
+      ...doc,
+      ...(starter ? { is_topic_starter: true } : {}),
+      ...(meritRows?.length
+        ? { merits: meritRows, merits_sum: meritRows.reduce((sum, m) => sum + m.amount, 0) }
+        : {}),
+    };
+    return [action, { script: { source: updateProjection, params: { doc } }, upsert }];
+  }
+
+  // Re-read the entire projection in one snapshot. Failed items yield to other IDs.
+  public async syncPending() {
+    for (let batch = 0; batch < 50; batch++) {
+      const rows = await this.db
+        .select(projectionColumns())
+        .from(postSearchPending)
+        .innerJoin(
+          posts,
+          and(
+            eq(posts.post_id, postSearchPending.post_id),
+            eq(posts.search_revision, postSearchPending.revision),
+          ),
+        )
+        .leftJoin(postsLatest, eq(postsLatest.post_id, posts.post_id))
+        .where(lte(postSearchPending.retry_at, sql`now()`))
+        .orderBy(asc(postSearchPending.retry_at), asc(postSearchPending.post_id))
+        .limit(this.INDEX_BATCH_SIZE);
+      if (!rows.length) return;
+      const result = await this.esClient.bulk({
+        operations: rows.flatMap((row) => this.operation(row)),
+        refresh: false,
+      });
+      await this.db.transaction(async (tx) => {
+        const succeeded: ReturnType<typeof sql>[] = [];
+        for (const [index, row] of rows.entries()) {
+          const item = result.items[index]?.update;
+          if (item && !item.error && item.status < 300 && item.result !== 'noop') {
+            succeeded.push(sql`(${row.post_id}::int,${row.search_revision}::int)`);
+          } else {
+            this.logger.error(
+              {
+                postId: row.post_id,
+                revision: row.search_revision,
+                status: item?.status,
+                reason: item?.error?.type,
+              },
+              'Pending post sync will retry',
+            );
+            await tx
+              .update(postSearchPending)
+              .set({ retry_at: sql`now()+interval '1 minute'` })
+              .where(
+                and(
+                  eq(postSearchPending.post_id, row.post_id),
+                  eq(postSearchPending.revision, row.search_revision),
+                ),
+              );
+          }
+        }
+        if (succeeded.length)
+          await tx.execute(
+            sql`DELETE FROM post_search_pending WHERE (post_id,revision) IN (${sql.join(succeeded, sql`,`)})`,
+          );
+      });
+      if (rows.length < this.INDEX_BATCH_SIZE) return;
+    }
+  }
+
   private async batchProcessPost(rows: PostSyncRow[]): Promise<void> {
     const chunks: unknown[][] = [];
-
     for (const post of rows) {
-      const { content_without_quotes, content, quotes, urls, image_urls } = this.extractPostContent(
-        post.content,
-      );
-
-      const operationInfo = {
-        update: { _index: this.INDEX_NAME, _id: post.post_id.toString() },
-      };
-
-      const operationContent = {
-        doc: {
-          post_id: post.post_id,
-          topic_id: post.topic_id,
-          title: post.title,
-          author: post.author,
-          author_uid: post.author_uid,
-          content,
-          content_without_quotes,
-          quotes,
-          date: post.date,
-          board_id: post.board_id,
-          urls,
-          image_urls,
-          updated_at: new Date(post.updated_at).toISOString(),
-        },
-        doc_as_upsert: true,
-      };
-
+      const [operationInfo, operationContent] = this.operation(post);
       if (chunks.length === 0 || chunks.at(-1)!.length === this.INDEX_BATCH_SIZE * 2) {
         chunks.push([operationInfo, operationContent]);
       } else {
@@ -414,18 +559,9 @@ export class SyncPostsPipeline {
     const orderCol = type === 'updated_at' ? asc(posts.updated_at) : asc(posts.post_id);
 
     return this.db
-      .select({
-        post_id: posts.post_id,
-        topic_id: posts.topic_id,
-        title: posts.title,
-        author: posts.author,
-        author_uid: posts.author_uid,
-        content: posts.content,
-        date: posts.date,
-        board_id: posts.board_id,
-        updated_at: sql<string>`${posts.updated_at}::text`,
-      })
+      .select(projectionColumns())
       .from(posts)
+      .leftJoin(postsLatest, eq(postsLatest.post_id, posts.post_id))
       .where(condition)
       .orderBy(...(type === 'updated_at' ? [orderCol, asc(posts.post_id)] : [orderCol]))
       .limit(this.SYNC_BATCH_SIZE);

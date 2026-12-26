@@ -7,7 +7,8 @@ import { format, getUnixTime, isEqual } from 'date-fns';
 import lzma from 'lzma-native';
 import Queue from 'promise-queue';
 
-import { scrapePost } from '##/domain/posts/scraper/post-scraper';
+import { retentionLive } from '##/domain/posts/retention';
+import { saveImportedPage, scrapePost } from '##/domain/posts/scraper/post-scraper';
 import { connectDatabase, db, pool } from '##/platform/db/client';
 import { merits as meritsTable, posts as postsTable } from '##/platform/db/schema';
 import api from '##/platform/forum/http';
@@ -167,19 +168,27 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
 
     const scrapePostsJob = postsMissingInDb.map((postMissing) =>
       queue.add(async () => {
-        const { post } = await scrapePost(postMissing.post_id, postMissing.topic_id);
+        const page = await scrapePost(postMissing.post_id, postMissing.topic_id);
+        const { post } = page;
 
         if (!post) {
+          if (retentionLive() && page.success && page.pagePosts.length) {
+            const inserted = await saveImportedPage(page, { knownTopic: postMissing.topic_id });
+            postsInserted.push(...inserted.map(({ post_id }) => ({ post_id })));
+            return;
+          }
           throw new Error('Could not scrape post');
         }
 
         const postFields = { ...post };
         delete postFields.edited;
-        const queryResults = await db
-          .insert(postsTable)
-          .values([postFields])
-          .onConflictDoNothing({ target: postsTable.post_id })
-          .returning({ post_id: postsTable.post_id });
+        const queryResults = retentionLive()
+          ? (await saveImportedPage(page)).map(({ post_id }) => ({ post_id }))
+          : await db
+              .insert(postsTable)
+              .values([postFields])
+              .onConflictDoNothing({ target: postsTable.post_id })
+              .returning({ post_id: postsTable.post_id });
 
         postsInserted.push(...queryResults);
 
@@ -189,7 +198,9 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
       }),
     );
 
-    await Promise.allSettled(scrapePostsJob);
+    for (const result of await Promise.allSettled(scrapePostsJob)) {
+      if (result.status === 'rejected') console.warn('Merit page skipped', result.reason);
+    }
     console.log('total posts inserted', postsInserted.length);
 
     const { rows: usersInPostsDb } = await pool.query<{
@@ -257,7 +268,8 @@ export async function scrapeMeritDump(shouldScrapeLoyce: boolean) {
           ...merit,
           sender,
           receiver,
-          checked: false,
+          checked: true,
+          imported: true,
         };
       });
 

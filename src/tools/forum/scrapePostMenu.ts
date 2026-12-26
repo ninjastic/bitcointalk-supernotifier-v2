@@ -1,9 +1,9 @@
 import 'dotenv/config';
 import chalk from 'chalk';
-import { sql } from 'drizzle-orm';
 import inquirer from 'inquirer';
 
-import { scrapePost } from '##/domain/posts/scraper/post-scraper';
+import { retentionLive } from '##/domain/posts/retention';
+import { saveImportedPage, scrapePost } from '##/domain/posts/scraper/post-scraper';
 import { connectDatabase, db } from '##/platform/db/client';
 import { posts } from '##/platform/db/schema';
 
@@ -19,11 +19,12 @@ export async function scrapePostMenu(): Promise<void> {
           const [, postId] = value.match(/\.msg(\d+)/);
           return [postId];
         },
-        validate: (data) => data.length === 2,
+        validate: (data) => data.length === 1,
       },
     ])
     .then(async ({ data: [post_id] }) => {
-      const { post } = await scrapePost(Number(post_id));
+      const page = await scrapePost(Number(post_id));
+      const { post } = page;
 
       if (!post) {
         console.info('Post not found!');
@@ -41,23 +42,21 @@ export async function scrapePostMenu(): Promise<void> {
         .prompt({
           type: 'confirm',
           name: 'choice',
-          message: 'Insert into database?',
+          message: retentionLive()
+            ? 'Save all posts on this page, including neighbours?'
+            : 'Insert into database?',
           default: false,
         })
         .catch(() => process.exit())) as { choice: boolean };
 
-      if (confirm.choice) {
+      if (confirm.choice && retentionLive()) {
+        const inserted = await saveImportedPage(page);
+        console.info(`Saved page with ${inserted.length} new originals`);
+      } else if (confirm.choice) {
         await db
           .insert(posts)
           .values([postFields])
-          .onConflictDoUpdate({
-            target: posts.post_id,
-            set: {
-              title: sql`excluded.title`,
-              content: sql`excluded.content`,
-              updated_at: new Date(),
-            },
-          })
+          .onConflictDoNothing()
           .returning({ id: posts.id })
           .then((r) =>
             r.length

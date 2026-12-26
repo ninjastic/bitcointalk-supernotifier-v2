@@ -11,9 +11,10 @@ import { Worker } from 'bullmq';
 
 import { scrapeUserMeritCount } from '##/domain/merits/merits';
 import { scrapeRecentMerits } from '##/domain/merits/scraper';
+import { capturePost, dispatchCaptures } from '##/domain/posts/captures';
 import { scrapeModLog } from '##/domain/modlog/scraper';
 import {
-  scrapePost,
+  discoverPost,
   scrapePostVersion,
   scrapeRecentPosts,
   scrapeTopicOp,
@@ -30,14 +31,17 @@ async function scraper() {
   await loginToForum();
 
   const jobRecipes: ForumScraperJobRecipes = {
-    scrapePost: async (job) => scrapePost(job.data.post_id, job.data.topic_id),
+    archivePost: async (job) =>
+      capturePost(job.data.id, job.attemptsMade >= (job.opts.attempts ?? 1)),
+    scrapePost: async (job) => discoverPost(job.data.post_id, job.data.topic_id),
     scrapeUserMeritCount: async (job) => scrapeUserMeritCount(job.data.uid),
     scrapeTopic: async (job) => {
       const result = await scrapeTopicOp(job.data.topic_id);
       if (!result.success) throw new Error(result.failedReason ?? 'Failed to fetch topic');
       return result;
     },
-    scrapePostForChanges: async (job) => scrapePostVersion(job.data.post_id, job.data.topic_id),
+    scrapePostForChanges: async (job) =>
+      scrapePostVersion(job.data.post_id, job.data.topic_id, job.data.dueAt, job.data.minutes),
   };
 
   const worker = new Worker<
@@ -98,6 +102,7 @@ async function scraper() {
     logger.error(error, `[${worker.name}][Worker] Error`);
   });
 
+  queueRepeatableFunction(dispatchCaptures, 3000);
   queueRepeatableFunction(scrapeRecentPosts, 1000 * 5);
   queueRepeatableFunction(scrapeRecentMerits, 1000 * 15);
   queueRepeatableFunction(scrapeModLog, 1000 * 60 * 5);

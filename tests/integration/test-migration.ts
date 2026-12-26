@@ -190,7 +190,7 @@ async function testMigration(postgres: string) {
       for (const time of [week, unusual])
         assert.equal(await cache.recover(`rescrapePost:1:${time}`), null);
       const job = await queue.getJob('rescrape-1-30m');
-      assert.deepEqual(job.data, { post_id: 1, topic_id: 1 });
+      assert.deepEqual(job.data, { post_id: 1, topic_id: 1, dueAt: due, minutes: 30 });
       assert.equal(job.name, 'scrapePostForChanges');
       assert.deepEqual(
         (

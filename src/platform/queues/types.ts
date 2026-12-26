@@ -40,7 +40,11 @@ export interface ForumScraperQueueRecipes {
   scrapePost: { input: { post_id: number; topic_id?: number }; output: ParsedPost };
   scrapeTopic: { input: { topic_id: number }; output: ParsedTopicPostResult };
   scrapeUserMeritCount: { input: { uid: number }; output: number };
-  scrapePostForChanges: { input: { post_id: number; topic_id?: number }; output: PostVersion[] };
+  archivePost: { input: { id: string }; output: void };
+  scrapePostForChanges: {
+    input: { post_id: number; topic_id?: number; dueAt?: number; minutes?: number };
+    output: PostVersion[];
+  };
 }
 
 export type ForumScraperQueueJobName = keyof ForumScraperQueueRecipes;

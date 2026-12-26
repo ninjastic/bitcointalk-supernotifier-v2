@@ -3,7 +3,7 @@ import type { NewTopic } from '##/platform/db/types';
 import { load } from 'cheerio';
 import { isValid } from 'date-fns';
 
-import { extractForumDate } from '##/platform/forum/utils';
+import { extractForumDate, isValidPostgresInt } from '##/platform/forum/utils';
 import logger from '##/platform/logger';
 
 import type { ScrapedPostInput } from '../versions';
@@ -12,6 +12,7 @@ export interface ParsedPost {
   success: boolean;
   failedReason: string | null;
   scrapedForumDate?: Date;
+  observedAt?: Date;
   post: ScrapedPostInput | null;
   topic?: NewTopic;
   pagePosts: ScrapedPostInput[];
@@ -83,16 +84,11 @@ export function parsePostHtml(html: string, postId: number): ParsedPost {
     const topicId = Number(href.match(/topic=(\d+)/)?.at(1));
 
     const authorElement = $(postElement).find('td.poster_info > b > a');
-    const author = authorElement.html() ?? 'Guest';
+    const author = authorElement.length ? authorElement.first().text().trim() : 'Guest';
     const authorUrl = authorElement.attr('href');
-    const authorUid = authorUrl
-      ? Number(authorUrl.replace('https://bitcointalk.org/index.php?action=profile;u=', ''))
-      : -1;
+    const authorUid = authorUrl ? Number(authorUrl.match(/[?;&]u=(\d+)/)?.[1]) : -1;
 
     const content = $(postElement).find('td.td_headerandpost div.post').html();
-    if (content === null || !Number.isInteger(pagePostId) || !Number.isInteger(topicId) || !title) {
-      throw new Error('Malformed post on topic page');
-    }
 
     const d = scrapeDate ?? new Date();
     const today = `${d.getUTCFullYear()}/${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
@@ -105,12 +101,23 @@ export function parsePostHtml(html: string, postId: number): ParsedPost {
         .replace(/Last edit:.*/, ''),
     );
 
+    if (
+      content === null ||
+      !title ||
+      !author ||
+      !isValid(date) ||
+      !isValidPostgresInt(authorUid) ||
+      ![pagePostId, topicId].every((id) => isValidPostgresInt(id) && id > 0)
+    )
+      throw new Error('Malformed post on topic page');
+
     const editedDateTitle = $(postElement).find('span.edited').attr('title');
     const editedDate = editedDateTitle
       ? new Date(
           editedDateTitle
             .replace('Today at', today)
-            .replace(/Last edit:.*/, '')
+            .replace(/^Last edit:\s*/i, '')
+            .replace(/\s+by .+$/i, '')
             .trim(),
         )
       : null;

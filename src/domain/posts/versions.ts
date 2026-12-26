@@ -1,7 +1,6 @@
 import type { NewPost, NewPostVersion, PostVersion } from '##/platform/db/types';
 
-import { load } from 'cheerio';
-import { addMinutes, format, subDays } from 'date-fns';
+import { addMinutes, subDays } from 'date-fns';
 import { and, desc, eq, gte, isNotNull, sql } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
@@ -9,50 +8,17 @@ import { posts, postsVersions } from '##/platform/db/schema';
 import logger from '##/platform/logger';
 import { addForumScraperJob, getForumScraperQueue } from '##/platform/queues/forum-scraper';
 
+import { normalizePostContent } from './copy';
+import { retentionLive } from './retention';
 import { getPost } from './posts';
 
 export const RESCRAPE_DELAY_MINUTES = [5, 30, 60 * 24 * 7] as const;
 
 export type ScrapedPostInput = NewPost & { edited?: Date | null };
 
-export function extractImageUrl(url: string): string {
-  try {
-    const urlObj = new URL(url);
-    const imageUrl = urlObj.searchParams.get('u');
-    return imageUrl ? decodeURIComponent(imageUrl) : url;
-  } catch {
-    return url;
-  }
-}
-
-function normalizePostContent(content: string, date: Date): string {
-  const $ = load(content);
-
-  $('.quoteheader').each((_, quoteHeader) => {
-    const html = $(quoteHeader).html() ?? '';
-    if (html.match(/<b>Today<\/b>/)) {
-      const fixedHtml = html.replace(/<b>Today<\/b> at/, format(date, 'LLLL dd, yyyy,'));
-      $(quoteHeader).html(fixedHtml);
-    }
-  });
-
-  $('img.userimg').each((_, el) => {
-    const src = $(el).attr('src');
-    if (src && src.includes('bitcointalk.org')) {
-      const fixedSrc = extractImageUrl(src);
-      const proxyBaseUrl = '/api/img?url=';
-      if (fixedSrc.startsWith('https://talkimg.com/images/')) {
-        $(el).attr('src', fixedSrc);
-      } else {
-        $(el).attr('src', proxyBaseUrl + fixedSrc);
-      }
-    }
-  });
-
-  return $('body').html() ?? '';
-}
-
+export { extractImageUrl } from './copy';
 export async function savePostVersion(data: NewPostVersion): Promise<PostVersion> {
+  if (retentionLive()) throw new Error('Legacy version writer disabled');
   const normalized: NewPostVersion = {
     ...data,
     checked: data.checked ?? Boolean(data.deleted || !data.new_content),
@@ -68,6 +34,7 @@ export async function savePostVersion(data: NewPostVersion): Promise<PostVersion
 }
 
 export async function markTopicPostsDeleted(topicId: number): Promise<PostVersion[]> {
+  if (retentionLive()) throw new Error('Legacy version writer disabled');
   const { ids, inserted } = await db.transaction(async (tx) => {
     // Serialize simultaneous rescrapes and moderation events for the same topic.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(1, ${topicId})`);
@@ -161,8 +128,8 @@ export async function generatePostNewEditedVersion(
     return null;
   }
 
-  const previousTitle = latestPostVersionChanges.lastTitle || savedPost.title;
-  const previousContent = latestPostVersionChanges.lastContent || savedPost.content;
+  const previousTitle = latestPostVersionChanges.lastTitle ?? savedPost.title;
+  const previousContent = latestPostVersionChanges.lastContent ?? savedPost.content;
 
   const hasTitleChanged = previousTitle !== currentLivePost.title;
   const hasContentChanged =
@@ -200,10 +167,15 @@ export async function enqueuePostRescrape(
   minutes: number,
   dueAt: number,
 ) {
-  await addForumScraperJob('scrapePostForChanges', { post_id: postId, topic_id: topicId }, false, {
-    jobId: rescrapeJobId(postId, minutes),
-    delay: Math.max(0, dueAt - Date.now()),
-  });
+  await addForumScraperJob(
+    'scrapePostForChanges',
+    { post_id: postId, topic_id: topicId, dueAt, minutes },
+    false,
+    {
+      jobId: rescrapeJobId(postId, minutes),
+      delay: Math.max(0, dueAt - Date.now()),
+    },
+  );
 }
 
 export async function schedulePostRescrapes(postId: number, topicId: number, from = new Date()) {

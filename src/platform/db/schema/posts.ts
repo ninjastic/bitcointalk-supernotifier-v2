@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
+  jsonb,
   index,
   integer,
   pgTable,
@@ -49,6 +51,11 @@ export const posts = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
     board_id: integer('board_id'),
+    last_seen_at: timestamp('last_seen_at', { withTimezone: true }),
+    last_seen_key: varchar('last_seen_key'),
+    last_edit_date: timestamp('last_edit_date', { withTimezone: true }),
+    deleted_at: timestamp('deleted_at', { withTimezone: true }),
+    search_revision: integer('search_revision').default(0).notNull(),
   },
   (table) => [
     uniqueIndex('UQ_e55cc433639d0e21c3dbf637bce').on(table.post_id),
@@ -78,7 +85,8 @@ export const topics = pgTable(
       .defaultNow()
       .notNull()
       .$onUpdate(() => new Date()),
-    notification_pending: boolean('notification_pending').default(true).notNull(),
+    // A silent import leaves a fresh opener unassessed until an automatic observation.
+    notification_pending: boolean('notification_pending').default(true),
   },
   (table) => [
     uniqueIndex('UQ_9162cacd23580d0fce1f7c6bbe0').on(table.topic_id),
@@ -182,5 +190,118 @@ export const postsAddresses = pgTable(
     uniqueIndex('posts_addresses_address_post_id_idx').on(table.address, table.post_id),
     index('posts_addresses_post_id_idx').on(table.post_id),
     index('posts_addresses_updated_at_idx').on(table.updated_at),
+  ],
+);
+
+const postRef = () =>
+  integer('post_id')
+    .notNull()
+    .references(() => posts.post_id);
+const instant = (name: string) => timestamp(name, { withTimezone: true });
+
+export const postsLatest = pgTable(
+  'posts_latest',
+  {
+    post_id: postRef().primaryKey(),
+    title: varchar('title'),
+    content: varchar('content'),
+  },
+  (t) => [check('latest_has_override', sql`${t.title} IS NOT NULL OR ${t.content} IS NOT NULL`)],
+);
+
+export const postArchives = pgTable(
+  'post_archives',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    post_id: postRef(),
+    title: varchar('title'),
+    content: varchar('content'),
+    source: varchar('source', { enum: ['user', 'system'] }).notNull(),
+    archived_at: instant('archived_at').notNull(),
+    edit_date: instant('edit_date'),
+    content_hash: varchar('content_hash').notNull(),
+    legacy_edit_numbers: integer('legacy_edit_numbers').array().default([]).notNull(),
+  },
+  (t) => [
+    uniqueIndex('archive_post_hash').on(t.post_id, t.content_hash),
+    check('archive_source', sql`${t.source} IN ('system','user')`),
+  ],
+);
+
+export const postCaptureRequests = pgTable(
+  'post_capture_requests',
+  {
+    id: uuid('id').primaryKey(),
+    post_id: postRef(),
+    account: varchar('account').notNull(),
+    requested_at: instant('requested_at').defaultNow().notNull(),
+    status: varchar('status', { enum: ['pending', 'saved', 'existing', 'failed'] })
+      .default('pending')
+      .notNull(),
+    archive_id: uuid('archive_id').references(() => postArchives.id),
+    verified_at: instant('verified_at'),
+  },
+  (t) => [
+    index('capture_by_account').on(t.account, t.requested_at),
+    index('capture_expiry').on(t.requested_at),
+    index('capture_by_post').on(t.post_id, t.requested_at),
+    index('capture_pending')
+      .on(t.requested_at)
+      .where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+export const postMentionInputs = pgTable(
+  'post_mention_inputs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    post_id: postRef(),
+    new_title: varchar('new_title').notNull(),
+    new_content: varchar('new_content').notNull(),
+    trigger: varchar('trigger').notNull(),
+    body_hash: varchar('body_hash'),
+    initial: boolean('initial').default(false).notNull(),
+    telegram_pending: boolean('telegram_pending').default(true).notNull(),
+    simplex_pending: boolean('simplex_pending').default(false).notNull(),
+    expires_at: instant('expires_at'),
+    created_at: instant('created_at').notNull(),
+  },
+  (t) => [
+    index('mention_input_age').on(t.created_at, t.id),
+    index('mention_input_post').on(t.post_id),
+    index('mention_input_expiry').on(t.expires_at),
+  ],
+);
+
+export const postSearchPending = pgTable(
+  'post_search_pending',
+  {
+    post_id: postRef().primaryKey(),
+    revision: integer('revision').notNull(),
+    retry_at: instant('retry_at').defaultNow().notNull(),
+  },
+  (t) => [index('search_pending_age').on(t.retry_at, t.post_id)],
+);
+
+export const postImportState = pgTable('post_import_state', {
+  id: integer('id').primaryKey(),
+  cursor: integer('cursor').default(0).notNull(),
+  scanned: boolean('scanned').default(false).notNull(),
+  reconciled_indices: varchar('reconciled_indices'),
+  closed_at: instant('closed_at'),
+});
+
+export const postImportLedger = pgTable(
+  'post_import_ledger',
+  {
+    post_id: integer('post_id').primaryKey(),
+    dirty: boolean('dirty').default(true).notNull(),
+    problem: varchar('problem'),
+    receipts: jsonb('receipts').$type<Record<string, string>>(),
+  },
+  (t) => [
+    index('import_dirty')
+      .on(t.post_id)
+      .where(sql`${t.dirty}`),
   ],
 );

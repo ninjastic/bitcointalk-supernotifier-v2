@@ -1,3 +1,4 @@
+import { retentionLive } from '##/domain/posts/retention';
 import { count, desc, eq, gte, isNotNull, lt, min, and, sql } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
@@ -7,6 +8,7 @@ import {
   notifications,
   posts,
   postsVersions,
+  postMentionInputs,
   telegramOutbox,
   topics,
   users,
@@ -191,16 +193,21 @@ export async function getAdminOverview(): Promise<AdminOverview> {
         ),
       ),
     db.select({ total: count() }).from(topics).where(eq(topics.notification_pending, true)),
-    db
-      .select({ total: count() })
-      .from(postsVersions)
-      .where(
-        and(
-          eq(postsVersions.checked, false),
-          eq(postsVersions.deleted, false),
-          isNotNull(postsVersions.new_content),
-        ),
-      ),
+    retentionLive()
+      ? db
+          .select({ total: count() })
+          .from(postMentionInputs)
+          .where(eq(postMentionInputs.telegram_pending, true))
+      : db
+          .select({ total: count() })
+          .from(postsVersions)
+          .where(
+            and(
+              eq(postsVersions.checked, false),
+              eq(postsVersions.deleted, false),
+              isNotNull(postsVersions.new_content),
+            ),
+          ),
     db
       .select({ total: count() })
       .from(merits)

@@ -4,6 +4,7 @@ import logger from '##/platform/logger';
 
 import { notificationRateLimiter } from '../middlewares/rateLimiter';
 import addressesRouter from './addresses';
+import capturesRouter from './captures';
 import boardsRouter from './boards';
 import bpipRouter from './bpip';
 import meritsRouter from './merits';
@@ -15,7 +16,7 @@ import usersRouter from './users';
 
 const routes = Router();
 
-routes.use('/posts', postsRouter);
+routes.use('/posts', capturesRouter, postsRouter);
 routes.use('/addresses', addressesRouter);
 routes.use('/users', usersRouter);
 routes.use('/boards', boardsRouter);

@@ -1,8 +1,8 @@
 import type { Post, PostVersion, TrackedTopicUser, User } from '##/platform/db/types';
 import type { NotificationResult, RecipeMetadata, RecipeNames } from '##/platform/queues/types';
 
-import { sub } from 'date-fns';
-import { and, asc, eq, isNotNull } from 'drizzle-orm';
+import { fresh } from '##/domain/notifications/freshness';
+import { pendingMentions } from './inputs';
 
 import {
   findExistingNotificationKeys,
@@ -28,8 +28,6 @@ import {
 import { findTrackedUsers } from '##/domain/tracking/tracked-users';
 import { findAllIgnoredUsersWithUsers } from '##/domain/users/ignored-users';
 import { findActiveUsers } from '##/domain/users/users';
-import { db } from '##/platform/db/client';
-import { posts, postsVersions } from '##/platform/db/schema';
 import {
   createMentionRegex,
   createNotificationIgnoreIndex,
@@ -66,6 +64,7 @@ interface QueuedNotificationCandidate extends ProcessorResultWithJob {
 
 interface PostVersionWithPost extends PostVersion {
   post: Post;
+  trigger?: string;
 }
 
 export const notificationTypePriority: Record<NotificationType, number> = {
@@ -119,29 +118,11 @@ function groupByStringKey<T>(
 }
 
 async function fetchCandidateData() {
-  const [recentPosts, uncheckedTopics, versionRows] = await Promise.all([
+  const [recentPosts, uncheckedTopics, versions] = await Promise.all([
     findLatestUncheckedPosts(),
     findPendingTopics(),
-    db
-      .select({ version: postsVersions, post: posts })
-      .from(postsVersions)
-      .innerJoin(posts, eq(postsVersions.post_id, posts.post_id))
-      .where(
-        and(
-          eq(postsVersions.checked, false),
-          isNotNull(postsVersions.new_content),
-          eq(postsVersions.deleted, false),
-        ),
-      )
-      .orderBy(asc(postsVersions.id))
-      .limit(500),
+    pendingMentions(),
   ]);
-
-  const versions: PostVersionWithPost[] = versionRows.map((row) => ({
-    ...row.version,
-    post: row.post,
-  }));
-
   return { posts: recentPosts, uncheckedTopics, postsVersions: versions };
 }
 
@@ -197,17 +178,20 @@ function preparePosts(postsList: Post[]): PreparedCheckerPost[] {
   }));
 }
 
+const inputTriggers = new WeakMap<Post, string>();
 function preparePostVersions(versions: PostVersionWithPost[]): PreparedCheckerPost[] {
   return versions
     .filter((postVersion) => postVersion.new_content && !postVersion.post.archive)
     .map((postVersion) => {
       const content = postVersion.new_content!;
+      const post = {
+        ...postVersion.post,
+        content,
+        title: postVersion.new_title ?? postVersion.post.title,
+      };
+      if (postVersion.trigger) inputTriggers.set(post, postVersion.trigger);
       return {
-        post: {
-          ...postVersion.post,
-          content,
-          title: postVersion.new_title ?? postVersion.post.title,
-        },
+        post,
         preparedMentionContent: preparePostMentionContent(content),
         contentLower: content.toLowerCase(),
       };
@@ -478,10 +462,21 @@ export async function checkPosts(): Promise<void> {
       postsVersions: versions,
     } = await fetchCandidateData();
 
-    // Apply freshness at discovery time. A checker outage must not expire pending work.
     const uncheckedTopics = pendingTopics.filter(
-      ({ post, created_at }) => !post.archive && post.date >= sub(created_at, { hours: 24 }),
+      ({ post }) => !post.archive && fresh('topic', post.date),
     );
+    const eligible = versions.filter((v) => fresh('post', v.post.date));
+    const initial = eligible
+      .filter((v) => v.initial)
+      .map((v) => {
+        const post = {
+          ...v.post,
+          content: v.new_content ?? v.post.content,
+          title: v.new_title ?? v.post.title,
+        };
+        inputTriggers.set(post, v.trigger);
+        return post;
+      });
     if (!recentPosts.length && !pendingTopics.length && !versions.length) {
       logger.debug('checkPosts skipped because there is no candidate work');
       return;
@@ -500,9 +495,9 @@ export async function checkPosts(): Promise<void> {
     );
 
     const processorResults = await runPostCheckers({
-      posts: recentPosts,
+      posts: [...recentPosts.filter((p) => fresh('post', p.date)), ...initial],
       topics: uncheckedTopics,
-      versions,
+      versions: eligible.filter((v) => !v.initial),
       support,
     });
 
@@ -513,6 +508,12 @@ export async function checkPosts(): Promise<void> {
       versionIds: versions.map((version) => version.id),
     });
 
+    const eligibleMentions: Record<string, number> = {};
+    for (const job of pendingJobs) {
+      if (job.recipe !== 'sendMentionNotification' || !('post' in job.payload)) continue;
+      const trigger = inputTriggers.get(job.payload.post) ?? 'original';
+      eligibleMentions[trigger] = (eligibleMentions[trigger] ?? 0) + 1;
+    }
     const byRecipe: Record<string, number> = {};
     for (const job of pendingJobs) {
       byRecipe[job.recipe] = (byRecipe[job.recipe] ?? 0) + 1;
@@ -527,6 +528,7 @@ export async function checkPosts(): Promise<void> {
         candidatesMatched: processorResults.length,
         jobsCommitted: pendingJobs.length,
         byRecipe,
+        eligibleMentions,
       },
       'checkPosts committed notification batch',
     );

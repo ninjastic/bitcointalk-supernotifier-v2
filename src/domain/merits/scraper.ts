@@ -8,6 +8,10 @@ import { isValid } from 'date-fns';
 import { findOnePostByPostId, savePost } from '##/domain/posts/posts';
 import { scrapePost } from '##/domain/posts/scraper/post-scraper';
 import { findTopicByTopicId, saveTopic } from '##/domain/posts/topics';
+import { db } from '##/platform/db/client';
+import { postsLatest } from '##/platform/db/schema';
+import { eq } from 'drizzle-orm';
+import { retentionLive } from '##/domain/posts/retention';
 import { findLatestPostVersionWithTitle } from '##/domain/posts/versions';
 import { cache } from '##/platform/cache/cache';
 import { getAuthenticatedPage } from '##/platform/forum/login';
@@ -75,10 +79,10 @@ async function parseRecentMeritElement(
     );
 
     if (result.post) {
-      post = await savePost(result.post);
+      post = retentionLive() ? await findOnePostByPostId(postId) : await savePost(result.post);
     }
 
-    if (result.topic) {
+    if (result.topic && !retentionLive()) {
       const topicExists = await findTopicByTopicId(result.topic.topic_id);
       if (!topicExists && result.pagePosts.length > 0) {
         const topicPostExists = await findOnePostByPostId(result.topic.post_id);
@@ -104,12 +108,14 @@ async function parseRecentMeritElement(
     checked: false,
   };
 
-  if (post.title !== meritPostTitle) {
-    const latestWithNewTitle = await findLatestPostVersionWithTitle(postId);
+  const currentTitle = retentionLive()
+    ? (await db.query.postsLatest.findFirst({ where: eq(postsLatest.post_id, postId) }))?.title
+    : (await findLatestPostVersionWithTitle(postId))?.new_title;
+  if ((currentTitle ?? post.title) !== meritPostTitle) {
     const scrapePostForChangesJobId = `scrapePostForChanges-${postId}`;
     const alreadyHasJob = await getForumScraperQueue().getJob(scrapePostForChangesJobId);
 
-    if (!alreadyHasJob && !latestWithNewTitle) {
+    if (!alreadyHasJob) {
       logger.debug(
         { post, meritPostTitle },
         'Merit post title mismatch with archived post title, scheduling version rescrape for post',

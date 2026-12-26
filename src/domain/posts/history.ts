@@ -5,6 +5,7 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '##/platform/db/client';
 import { postsHistory } from '##/platform/db/schema';
+import { hiddenPosts } from '##/platform/elastic/posts-search';
 import { getElasticClient } from '##/platform/elastic/client';
 
 import { getBoardChildIds } from './boards';
@@ -87,7 +88,7 @@ export async function findAllPostsHistoryES(conditions: FindAllPostsHistoryCondi
     index: 'posts_history',
     track_total_hits: true,
     size: Math.min(limit || 20, 200),
-    query: { bool: { must } },
+    query: { bool: { must, must_not: hiddenPosts() } },
     sort: [{ date: { order: 'desc' } }],
   });
 

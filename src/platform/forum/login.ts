@@ -74,13 +74,14 @@ export function loginToForum(page?: string): Promise<void> {
 export async function getAuthenticatedPage(
   url: string,
   config: AxiosRequestConfig = {},
-): Promise<{ $: CheerioAPI; html: string }> {
+): Promise<{ $: CheerioAPI; html: string; observedAt: Date }> {
   if (loginPromise) await loginPromise;
   const version = sessionVersion;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { data: html } = await api.get<string>(url, config);
+    const start = new Date();
+    const { data: html, config: sent } = await api.get<string>(url, config);
     const $ = load(html);
-    if ($('#hellomember').length) return { $, html };
+    if ($('#hellomember').length) return { $, html, observedAt: sent?.observedAt ?? start };
     if (attempt === 1) break;
 
     // A late guest response can arrive after another request has refreshed the session.

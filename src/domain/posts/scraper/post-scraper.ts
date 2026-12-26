@@ -5,6 +5,8 @@ import type { NewPost, Post, PostVersion, Topic } from '##/platform/db/types';
 import { load } from 'cheerio';
 import { isValid } from 'date-fns';
 
+import { eq } from 'drizzle-orm';
+import { confirmDeletion, observePage, retentionLive } from '../retention';
 import { cache } from '##/platform/cache/cache';
 import { getAuthenticatedPage } from '##/platform/forum/login';
 import { processScrapeBatch } from '##/platform/forum/batch';
@@ -19,7 +21,6 @@ import { findTopicByTopicId } from '../topics';
 import {
   findDeletedPostVersion,
   generatePostNewEditedVersion,
-  markTopicPostsDeleted,
   savePostVersion,
   schedulePostRescrapes,
 } from '../versions';
@@ -173,7 +174,7 @@ function parseRecentPostElement(
   };
 }
 
-async function processRecentPost(scraped: ScrapedRecentPost): Promise<Post | undefined> {
+async function processRecentPost(scraped: ScrapedRecentPost, at: Date): Promise<Post | undefined> {
   const scrapedPostKey = `scrapedRecentPost:${scraped.post_id}`;
 
   if (
@@ -184,21 +185,36 @@ async function processRecentPost(scraped: ScrapedRecentPost): Promise<Post | und
   ) {
     throw new Error('Invalid recent post row');
   }
-  if (await cache.recover<boolean>(scrapedPostKey)) return;
+  const cached = await cache.recover<boolean>(scrapedPostKey);
+  if (cached && !retentionLive()) return;
 
   const { topicAuthor, topicReplies, ...postData } = scraped;
   const opening = topicAuthor === postData.author && topicReplies === 0;
-  const savedPost = await db.transaction(async (tx) => {
-    const [inserted] = await tx.insert(posts).values(postData).onConflictDoNothing().returning();
-    if (opening) {
-      await tx
-        .insert(topics)
-        .values({ post_id: postData.post_id, topic_id: postData.topic_id })
-        .onConflictDoNothing();
-    }
-    return inserted;
-  });
+  const savedPost = retentionLive()
+    ? (
+        await observePage([postData], {
+          at,
+          trigger: 'recent',
+          target: postData.post_id,
+          opening: opening ? { topic_id: postData.topic_id, post_id: postData.post_id } : undefined,
+        })
+      )?.discovered[0]
+    : await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(posts)
+          .values(postData)
+          .onConflictDoNothing()
+          .returning();
+        if (opening) {
+          await tx
+            .insert(topics)
+            .values({ post_id: postData.post_id, topic_id: postData.topic_id })
+            .onConflictDoNothing();
+        }
+        return inserted;
+      });
 
+  if (cached && !savedPost) return;
   if (!opening && !(await findTopicByTopicId(postData.topic_id))) {
     await addForumScraperJob('scrapeTopic', { topic_id: postData.topic_id }, false);
   }
@@ -209,40 +225,145 @@ async function processRecentPost(scraped: ScrapedRecentPost): Promise<Post | und
 }
 
 export async function scrapeRecentPosts(): Promise<Post[]> {
-  const { $ } = await getAuthenticatedPage(RECENT_POSTS_URL);
+  const { $, observedAt: at } = await getAuthenticatedPage(RECENT_POSTS_URL, {
+    postFetch: { trigger: 'recent' },
+  });
   const currentDate = extractCurrentDate($);
   return processScrapeBatch(
     'posts',
     extractPostsWithFooters($),
-    async (row) => processRecentPost(parseRecentPostElement(row, currentDate)),
+    async (row) => processRecentPost(parseRecentPostElement(row, currentDate), at),
     process.env.HEARTBEAT_POSTS,
   );
 }
 
-export async function scrapePost(postId: number, topicId?: number): Promise<ParsedPost> {
-  const { html } = await getAuthenticatedPage(`index.php?topic=${topicId ?? '*'}.msg${postId}`, {
-    validateStatus: (status) => (status >= 200 && status < 300) || status === 404,
-  });
+export async function scrapePost(
+  postId: number,
+  topicId?: number,
+  postFetch: { trigger: string; dueAt?: number; verification?: boolean } = { trigger: 'discovery' },
+): Promise<ParsedPost> {
+  const { html, observedAt } = await getAuthenticatedPage(
+    `index.php?topic=${topicId ?? '*'}.msg${postId}`,
+    {
+      postFetch,
+      validateStatus: (status) => (status >= 200 && status < 300) || status === 404,
+    },
+  );
 
-  return parsePostHtml(html, postId);
+  const page = parsePostHtml(html, postId);
+  page.observedAt = observedAt;
+  if (topicId && page.pagePosts.some((p) => p.topic_id !== topicId))
+    throw new Error('Inconclusive rescrape: wrong topic');
+  return page;
 }
 
-export async function scrapePostVersion(postId: number, topicId?: number): Promise<PostVersion[]> {
+// Used only after the caller has accepted the fetched page for writing.
+// In particular a CLI preview or failed archive request must stay read-only.
+export async function saveImportedPage(
+  page: ParsedPost,
+  options: { knownTopic?: number; originals?: ReadonlyMap<number, string> } = {},
+) {
+  if (
+    !page.success ||
+    !page.pagePosts.length ||
+    !page.observedAt ||
+    (!page.post && !options.knownTopic) ||
+    (options.knownTopic && page.pagePosts.some((p) => p.topic_id !== options.knownTopic))
+  )
+    throw new Error('Invalid import page');
+  const result = await observePage(page.pagePosts, {
+    at: page.observedAt,
+    trigger: 'import',
+    target: page.post?.post_id,
+    originals: options.originals,
+    opening: page.topic,
+  });
+  return result!.discovered;
+}
+
+export async function discoverPost(postId: number, topicId?: number) {
+  const at = new Date();
+  const page = await scrapePost(postId, topicId);
+  // A known topic can still yield valid neighbours if the merited reply is gone.
+  // A wildcard redirect without the target cannot establish the correct topic.
+  if (retentionLive() && page.success && page.pagePosts.length && (page.post || topicId)) {
+    await observePage(page.pagePosts, {
+      at: page.observedAt ?? at,
+      trigger: 'discovery',
+      target: page.post?.post_id,
+      opening: page.post ? page.topic : undefined,
+    });
+  }
+  return page;
+}
+
+export async function scrapePostVersion(
+  postId: number,
+  topicId?: number,
+  dueAt?: number,
+  minutes?: number,
+): Promise<PostVersion[]> {
+  const trigger = minutes ? `deadline-${minutes}` : 'merit';
+  if (retentionLive()) {
+    const parent = await findOnePostByPostId(postId);
+    if (!parent) return [];
+    // Manual and imported observations can advance Last seen without
+    // checking mentions. A timestamp alone cannot cover an early deadline.
+    if (dueAt && parent.deleted_at) return [];
+    if (
+      minutes === 10080 &&
+      dueAt &&
+      parent.last_seen_at &&
+      parent.last_seen_at.getTime() >= dueAt
+    ) {
+      logger.info({ trigger, covered: 1 }, 'Deadline already covered');
+      return [];
+    }
+    topicId = parent.topic_id;
+  }
+  const at = new Date();
   const newPostVersions: PostVersion[] = [];
 
   const {
     inaccessibleTopicId,
+    observedAt,
     post: currentPostLiveVersion,
     pagePosts,
-  } = await resolvePostVersion(postId, scrapePost, findPostTopic, topicId);
+  } = await resolvePostVersion(
+    postId,
+    (id, topic) => scrapePost(id, topic, { trigger, dueAt }),
+    findPostTopic,
+    topicId,
+  );
 
-  if (inaccessibleTopicId !== undefined) {
-    const deleted = await markTopicPostsDeleted(inaccessibleTopicId);
-    logger.info(
-      { topicId: inaccessibleTopicId, postId, deletedCount: deleted.length },
-      '[post-scraper] Marked posts in inaccessible topic as deleted',
-    );
-    return deleted;
+  if (inaccessibleTopicId !== undefined)
+    throw new Error('Inconclusive rescrape: topic inaccessible');
+  if (retentionLive()) {
+    await observePage(pagePosts, {
+      at: observedAt ?? at,
+      trigger,
+      target: currentPostLiveVersion ? postId : undefined,
+    });
+    if (!currentPostLiveVersion) {
+      // Independently resolve the message without supplying the topic. An error,
+      // inaccessible topic or unrelated redirect is never evidence of deletion.
+
+      const check = await scrapePost(postId, undefined, { trigger, verification: true });
+      const verifiedAt = check.observedAt ?? new Date();
+      if (
+        !check.success ||
+        !check.pagePosts.length ||
+        check.pagePosts.some((p) => p.topic_id !== topicId)
+      )
+        throw new Error('Inconclusive rescrape');
+      await observePage(check.pagePosts, {
+        at: verifiedAt,
+        trigger,
+        target: check.post ? postId : undefined,
+      });
+      if (!check.post) await confirmDeletion(eq(posts.post_id, postId), verifiedAt, trigger);
+    }
+    return [];
   }
 
   if (currentPostLiveVersion) {
@@ -279,8 +400,12 @@ export async function scrapePostVersion(postId: number, topicId?: number): Promi
   return newPostVersions;
 }
 
-export async function scrapeTopicOp(topicId: number): Promise<ScrapedTopicOpResult> {
-  const { html } = await getAuthenticatedPage(`index.php?topic=${topicId}`, {
+export async function scrapeTopicOp(
+  topicId: number,
+  historicalBody?: (id: number) => Promise<string | undefined>,
+): Promise<ScrapedTopicOpResult> {
+  const { html, observedAt } = await getAuthenticatedPage(`index.php?topic=${topicId}`, {
+    postFetch: { trigger: 'topic' },
     validateStatus: (status) => (status >= 200 && status < 300) || status === 404,
   });
   const topicPost = parseTopicPostOpHtml(html);
@@ -291,10 +416,21 @@ export async function scrapeTopicOp(topicId: number): Promise<ScrapedTopicOpResu
 
   const { post: opening, topic: discovered } = topicPost;
   if (discovered.topic_id !== topicId) throw new Error(`Unexpected topic for ${topicId}`);
-  await db.transaction(async (tx) => {
-    await tx.insert(posts).values(opening).onConflictDoNothing();
-    await tx.insert(topics).values(discovered).onConflictDoNothing();
-  });
+  if (retentionLive()) {
+    const page = parsePostHtml(html, opening.post_id);
+    const original = await historicalBody?.(opening.post_id);
+    await observePage(page.post ? page.pagePosts : [opening, ...page.pagePosts], {
+      originals: original === undefined ? undefined : new Map([[opening.post_id, original]]),
+      at: observedAt,
+      trigger: historicalBody ? 'import' : 'topic',
+      target: opening.post_id,
+      opening: discovered,
+    });
+  } else
+    await db.transaction(async (tx) => {
+      await tx.insert(posts).values(opening).onConflictDoNothing();
+      await tx.insert(topics).values(discovered).onConflictDoNothing();
+    });
   const [post, topic] = await Promise.all([
     findOnePostByPostId(opening.post_id),
     findTopicByTopicId(topicId),

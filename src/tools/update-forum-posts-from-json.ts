@@ -1,9 +1,9 @@
 import 'dotenv/config';
-import { eq } from 'drizzle-orm';
+
 import fs from 'node:fs';
 
-import { connectDatabase, db } from '##/platform/db/client';
-import { posts } from '##/platform/db/schema';
+import { closeDatabase } from '##/platform/db/client';
+import { findOnePostByPostId } from '##/domain/posts/posts';
 
 const fileName = process.argv[2];
 
@@ -21,21 +21,18 @@ interface PostData {
 const rawData = fs.readFileSync(fileName, 'utf8');
 const data: PostData[] = JSON.parse(rawData);
 
-async function run() {
-  await connectDatabase();
-
-  for (const post of data) {
-    await db
-      .update(posts)
-      .set({
-        title: post.title,
-        content: post.content,
-        updated_at: new Date(),
-      })
-      .where(eq(posts.post_id, post.postId));
-
-    console.log(`Updated post ${post.postId}`);
+// The dump has no observation time or proof of a live fetch. Audit only.
+async function audit() {
+  try {
+    for (const row of data) {
+      const original = await findOnePostByPostId(row.postId);
+      if (!original || original.content !== row.content || original.title !== row.title) {
+        console.warn('Original missing or different', row.postId);
+        process.exitCode = 1;
+      }
+    }
+  } finally {
+    await closeDatabase();
   }
 }
-
-run();
+void audit();

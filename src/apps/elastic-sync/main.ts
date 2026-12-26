@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { hideBin } from 'yargs/helpers';
 import yargs from 'yargs/yargs';
 
+import { retentionLive } from '##/domain/posts/retention';
 import { cache } from '##/platform/cache/cache';
 import { connectDatabase } from '##/platform/db/client';
 import { getElasticClient } from '##/platform/elastic/client';
@@ -54,11 +55,14 @@ async function syncAll() {
     logger.info('Starting bootstrap synchronization');
 
     const syncPostsLastState = await syncPostsPipeline.execute(bootstrap, lastPostId);
-    const syncPostsVersionsLastState = await syncPostsVersionsPipeline.execute(bootstrap);
+    const syncPostsVersionsLastState = retentionLive()
+      ? undefined
+      : await syncPostsVersionsPipeline.execute(bootstrap);
     const syncMeritsLastState = await syncMeritsPipeline.execute(bootstrap);
 
     await cache.save('syncState:posts', syncPostsLastState);
-    await cache.save('syncState:posts-versions', syncPostsVersionsLastState);
+    if (syncPostsVersionsLastState)
+      await cache.save('syncState:posts-versions', syncPostsVersionsLastState);
     await cache.save('syncState:merits', syncMeritsLastState);
 
     logger.info(
@@ -73,7 +77,7 @@ async function syncAll() {
 
   while (true) {
     await syncPostsPipeline.execute();
-    await syncPostsVersionsPipeline.execute();
+    if (!retentionLive()) await syncPostsVersionsPipeline.execute();
     await syncMeritsPipeline.execute();
     await syncModlogPipeline.execute();
     await syncTopicsPipeline.execute();

@@ -1,4 +1,5 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { pendingMentions } from '##/domain/posts/checkers/inputs';
+import { eq, sql } from 'drizzle-orm';
 
 import { notificationDedupeKey, NotificationType } from '##/domain/notifications/notifications';
 import {
@@ -7,14 +8,7 @@ import {
   runPostCheckers,
 } from '##/domain/posts/checkers/checker';
 import { db } from '##/platform/db/client';
-import {
-  notifications,
-  posts,
-  postsVersions,
-  telegramOutbox,
-  topics,
-  users,
-} from '##/platform/db/schema';
+import { notifications, posts, telegramOutbox, topics, users } from '##/platform/db/schema';
 
 import { findTelegramQueueJobsForPost } from './queues';
 
@@ -199,16 +193,7 @@ export async function simulatePostRecipients(postId: number): Promise<PostSimula
 
   const [topicRows, versionRows, deliveredRows, outboxRows] = await Promise.all([
     db.select().from(topics).where(eq(topics.topic_id, post.topic_id)).limit(1),
-    db
-      .select()
-      .from(postsVersions)
-      .where(
-        and(
-          eq(postsVersions.post_id, postId),
-          eq(postsVersions.deleted, false),
-          isNotNull(postsVersions.new_content),
-        ),
-      ),
+    pendingMentions(postId),
     db
       .select({
         telegram_id: notifications.telegram_id,

@@ -5,7 +5,7 @@ import { connectDatabase } from '##/platform/db/client';
 import logger from '##/platform/logger';
 import { api, bot, util } from 'simplex-chat';
 
-import Checker from './checker';
+import Checker, { retryStillFresh } from './checker';
 import Db from './db';
 import { handleChatMessage, handlers } from './handlers';
 
@@ -166,6 +166,7 @@ export class SimpleX {
         'Checking unsent notification',
       );
 
+      if (!(await retryStillFresh(unsentNotification.key))) continue;
       const msg = await this.sendMessage(notificationContactId, unsentNotification.message);
       if (msg.sent) {
         await this.db.updateNotification(unsentNotification.id, { sent: true });

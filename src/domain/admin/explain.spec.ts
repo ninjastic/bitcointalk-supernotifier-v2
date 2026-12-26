@@ -10,6 +10,11 @@ function makePost(overrides: Partial<Post> = {}): Post {
   const date = new Date('2026-12-24T12:00:00.000Z');
   return {
     id: 'post-uuid-1',
+    last_seen_at: null,
+    last_seen_key: null,
+    last_edit_date: null,
+    deleted_at: null,
+    search_revision: 0,
     post_id: 1001,
     topic_id: 500,
     title: 'Test Topic Title',
@@ -450,6 +455,7 @@ function makeMerit(overrides: Partial<Merit> = {}): Merit {
   const date = new Date('2026-12-24T12:00:00.000Z');
   return {
     id: 'merit-uuid-1',
+    imported: false,
     amount: 4,
     sender: 'satoshi',
     sender_uid: 3,

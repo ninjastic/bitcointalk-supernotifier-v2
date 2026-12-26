@@ -64,6 +64,27 @@
       "when": 1798140310950,
       "tag": "0008_user_preferences_and_normalized_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798225363637,
+      "tag": "0009_post_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798225364144,
+      "tag": "0010_post_retention_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798230189573,
+      "tag": "0011_notification_windows",
+      "breakpoints": true
     }
   ]
 }

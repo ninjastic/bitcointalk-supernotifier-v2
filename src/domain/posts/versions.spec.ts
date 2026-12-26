@@ -140,10 +140,15 @@ test('schedules deterministic rescrapes relative to the original post, including
   const add = jest.spyOn(scraper, 'addForumScraperJob').mockResolvedValue({} as never);
   await schedulePostRescrapes(42, 13, new Date(0));
   for (const minutes of [5, 30, 10080]) {
-    expect(add).toHaveBeenCalledWith('scrapePostForChanges', { post_id: 42, topic_id: 13 }, false, {
-      jobId: `rescrape-42-${minutes}m`,
-      delay: Math.max(0, minutes * 60000 - 600000),
-    });
+    expect(add).toHaveBeenCalledWith(
+      'scrapePostForChanges',
+      { post_id: 42, topic_id: 13, dueAt: minutes * 60000, minutes },
+      false,
+      {
+        jobId: `rescrape-42-${minutes}m`,
+        delay: Math.max(0, minutes * 60000 - 600000),
+      },
+    );
   }
   expect(add).toHaveBeenCalledTimes(3);
 });

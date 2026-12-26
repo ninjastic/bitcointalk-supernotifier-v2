@@ -10,6 +10,10 @@
 
 `docker compose up -d`
 
+## Post retention
+
+Read [the coordinated SuperNotifier and BitList rollout](POST_RETENTION.md) before changing post writers, search or capture flags. Apply migrations through `0011_notification_windows`. Reconcile preserved search data before starting shadow sync. Delivery workers enforce [event expiry](POST_RETENTION.md#verify-discovery-and-alert-expiry) even when retrying queued work.
+
 ## Database migration
 
 - For an empty database, run `bun run db:migrate`.

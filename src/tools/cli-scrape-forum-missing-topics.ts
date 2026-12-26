@@ -4,6 +4,7 @@ import type { NewPost, NewTopic } from '##/platform/db/types';
 
 import inquirer from 'inquirer';
 
+import { retentionLive } from '##/domain/posts/retention';
 import { scrapeTopicOp } from '##/domain/posts/scraper/post-scraper';
 import { connectDatabase, db, pool } from '##/platform/db/client';
 import { posts, topics, topicsMissing } from '##/platform/db/schema';
@@ -31,7 +32,10 @@ async function retryScrapeTopicOp(
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await scrapeTopicOp(topicId);
+      return await scrapeTopicOp(
+        topicId,
+        retentionLive() ? async (id) => (await scrapeLoyceArchivePost(id))?.content : undefined,
+      );
     } catch (err) {
       lastError = err;
       const message = err instanceof Error ? err.message : String(err);
@@ -117,6 +121,7 @@ async function scrape() {
       const { post: forumPost, topic } = result;
 
       if (forumPost && topic) {
+        if (retentionLive()) continue;
         const loycePost = await scrapeLoyceArchivePost(forumPost.post_id).catch((err) => {
           console.log(`Loyce archive for post ${forumPost.post_id} request failed: ${err.message}`);
           return null;

@@ -72,7 +72,7 @@ export async function createPostMenu(): Promise<void> {
         post_id: response.post_id ? Number(response.post_id) : Number(`99990${randomId}`),
         topic_id: Number(response.topic_id),
         date: new Date(),
-        checked: false,
+        checked: true,
         archive: false,
       };
 

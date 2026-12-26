@@ -1,6 +1,7 @@
 import type { estypes } from '@elastic/elasticsearch';
 import type { Post } from '##/platform/db/types';
 
+import { retentionLive } from '##/domain/posts/retention';
 import { getCensorJSON } from '##/platform/forum/censor-cache';
 
 import { getElasticClient } from './client';
@@ -10,6 +11,9 @@ export interface PostFromES {
   topic_id: number;
   author: string;
   author_uid: number;
+  latest?: { title: string; content: string };
+  deleted_at?: string | null;
+  has_latest_override?: boolean;
   title: string;
   content: string;
   date: string;
@@ -21,6 +25,10 @@ export interface PostFromES {
 }
 
 export interface FindPostsESConditions {
+  scope?: 'any' | 'original' | 'latest';
+  status?: 'all' | 'active' | 'deleted';
+  only_original?: string;
+  only_deleted?: string;
   author?: string;
   author_uid?: number;
   content?: string;
@@ -36,6 +44,20 @@ export interface FindPostsESConditions {
   order?: 'ASC' | 'DESC' | 'asc' | 'desc';
 }
 
+export function hiddenPosts(): estypes.QueryDslQueryContainer[] {
+  const rules = getCensorJSON();
+  if (retentionLive() && (!Array.isArray(rules.postIds) || !Array.isArray(rules.topicIds)))
+    return [{ match_all: {} }];
+  return [
+    { terms: { post_id: rules.postIds ?? [] } },
+    { terms: { topic_id: rules.topicIds ?? [] } },
+  ];
+}
+
+export function versionScope(conditions: FindPostsESConditions) {
+  return conditions.scope ?? (conditions.only_original === 'true' ? 'original' : 'any');
+}
+
 export async function findPostsByTopicIdES(
   topicId: number,
 ): Promise<estypes.SearchResponse<PostFromES>> {
@@ -43,18 +65,42 @@ export async function findPostsByTopicIdES(
     index: 'posts',
     track_total_hits: true,
     query: {
-      match: {
-        topic_id: topicId,
-      },
+      bool: { must: [{ match: { topic_id: topicId } }], must_not: hiddenPosts() },
     },
     sort: [{ date: { order: 'desc' } }],
   });
 }
 
-export async function findPostsES(
+// Split only at spaces outside phrases and groups. Leave escaped operators intact.
+function splitExclusions(text: string) {
+  const included: string[] = [];
+  const excluded: string[] = [];
+  let quoted = false;
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const char = text[i];
+    if (char === '\\' && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (char === '"') quoted = !quoted;
+    if (!quoted && char === '(') depth++;
+    if (!quoted && char === ')') depth = Math.max(0, depth - 1);
+    if (i < text.length && (quoted || depth || !/\s/.test(char))) continue;
+
+    const token = text.slice(start, i);
+    if (token.startsWith('-') && token.length > 1) excluded.push(token.slice(1));
+    else if (token) included.push(token);
+    start = i + 1;
+  }
+  return { included: included.join(' '), excluded: excluded.join(' ') };
+}
+
+export async function postSearchQuery(
   conditions: FindPostsESConditions,
   resolveChildBoardIds?: (boardId: number) => Promise<number[]>,
-): Promise<estypes.SearchResponse<PostFromES>> {
+): Promise<estypes.QueryDslQueryContainer> {
   const {
     author,
     author_uid,
@@ -67,8 +113,6 @@ export async function findPostsES(
     after,
     after_date,
     before_date,
-    limit,
-    order,
   } = conditions;
 
   const must: estypes.QueryDslQueryContainer[] = [];
@@ -93,25 +137,52 @@ export async function findPostsES(
     });
   }
 
-  if (content) {
-    must.push({
-      simple_query_string: {
-        fields: ['content'],
-        query: content,
-        default_operator: 'AND',
+  const scope = versionScope(conditions);
+  const predicates = (prefix: string) => {
+    const parts: estypes.QueryDslQueryContainer[] = [];
+    for (const [field, text] of Object.entries({ content, title })) {
+      if (!text) continue;
+      const { included, excluded } =
+        retentionLive() && scope === 'any'
+          ? splitExclusions(text)
+          : { included: text, excluded: '' };
+      if (excluded)
+        mustNot.push({
+          simple_query_string: {
+            fields: [prefix + field],
+            query: excluded,
+            default_operator: 'OR',
+          },
+        });
+      if (included)
+        parts.push({
+          simple_query_string: {
+            fields: [prefix + field],
+            query: included,
+            default_operator: 'AND',
+          },
+        });
+    }
+    return parts;
+  };
+  if (retentionLive()) {
+    const status = conditions.status ?? (conditions.only_deleted === 'true' ? 'deleted' : 'all');
+    const override = { term: { has_latest_override: true } };
+    const branches: estypes.QueryDslQueryContainer[] = [
+      {
+        bool: {
+          _name: 'original',
+          must: predicates(''),
+          must_not: scope === 'latest' ? [override] : [],
+        },
       },
-    });
-  }
-
-  if (title) {
-    must.push({
-      simple_query_string: {
-        fields: ['title'],
-        query: title,
-        default_operator: 'AND',
-      },
-    });
-  }
+    ];
+    if (scope !== 'original')
+      branches.push({ bool: { _name: 'latest', filter: [override], must: predicates('latest.') } });
+    must.push({ bool: { should: branches, minimum_should_match: 1 } });
+    if (status === 'deleted') must.push({ exists: { field: 'deleted_at' } });
+    if (status === 'active') mustNot.push({ exists: { field: 'deleted_at' } });
+  } else must.push(...predicates(''));
 
   if (topic_id) {
     must.push({ match: { topic_id } });
@@ -147,27 +218,23 @@ export async function findPostsES(
     }
   }
 
-  const censor = getCensorJSON();
-  if (censor && censor.postIds) {
-    mustNot.push({ terms: { post_id: censor.postIds } });
-  }
+  mustNot.push(...hiddenPosts());
 
-  if (censor && censor.topicIds) {
-    mustNot.push({ terms: { topic_id: censor.topicIds } });
-  }
+  return { bool: { must, must_not: mustNot } };
+}
 
+export async function findPostsES(
+  conditions: FindPostsESConditions,
+  resolveChildBoardIds?: (boardId: number) => Promise<number[]>,
+): Promise<estypes.SearchResponse<PostFromES>> {
+  const { order, limit } = conditions;
   const normalizedOrder = order?.toLowerCase() === 'asc' ? 'asc' : 'desc';
 
   return getElasticClient().search<PostFromES>({
     index: 'posts',
     track_total_hits: true,
     size: limit,
-    query: {
-      bool: {
-        must,
-        must_not: mustNot,
-      },
-    },
+    query: await postSearchQuery(conditions, resolveChildBoardIds),
     sort: [{ date: { order: normalizedOrder } }],
   });
 }
@@ -185,11 +252,10 @@ export async function findPostsFromListES(ids: number[]): Promise<
     archive: boolean | null;
     created_at: Date;
     updated_at: Date;
+    deleted_at?: Date | null;
   }>
 > {
-  const censor = getCensorJSON();
-
-  const results = await getElasticClient().search<Post>({
+  const results = await getElasticClient().search<Post & Pick<PostFromES, 'latest'>>({
     index: 'posts',
     track_total_hits: true,
     size: ids.length,
@@ -202,25 +268,14 @@ export async function findPostsFromListES(ids: number[]): Promise<
             },
           },
         ],
-        must_not: [
-          {
-            terms: {
-              post_id: censor.postIds ?? [],
-            },
-          },
-          {
-            terms: {
-              topic_id: censor.topicIds ?? [],
-            },
-          },
-        ],
+        must_not: hiddenPosts(),
       },
     },
     sort: [{ date: { order: 'desc' } }],
   });
 
   return results.hits.hits.map((post) => {
-    const postData = post._source;
+    const postData = retentionLive() ? { ...post._source, ...post._source.latest } : post._source;
 
     return {
       post_id: postData.post_id,
@@ -234,6 +289,7 @@ export async function findPostsFromListES(ids: number[]): Promise<
       archive: postData.archive,
       created_at: postData.created_at,
       updated_at: postData.updated_at,
+      ...(retentionLive() ? { deleted_at: postData.deleted_at ?? null } : {}),
     };
   });
 }

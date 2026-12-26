@@ -2,8 +2,8 @@ import type { estypes } from '@elastic/elasticsearch';
 import type { Merit, MeritWithPost, NewMerit } from '##/platform/db/types';
 
 import { load } from 'cheerio';
-import { sub } from 'date-fns';
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { windows } from '##/domain/notifications/freshness';
+import { and, desc, eq, gt, lte, sql } from 'drizzle-orm';
 
 import { cache } from '##/platform/cache/cache';
 import { db } from '##/platform/db/client';
@@ -77,8 +77,16 @@ export async function insertMeritsIgnoreConflicts(rows: NewMerit[]): Promise<Mer
 }
 
 export async function getLatestUncheckedMerits(limit?: number): Promise<MeritWithPost[]> {
+  const cutoff = new Date(Date.now() - windows.merit);
+  await db.execute(sql`UPDATE merits SET checked=true WHERE id IN(
+    SELECT id FROM merits WHERE NOT checked AND date<=${cutoff} ORDER BY date LIMIT 500)`);
   const rows = await db.query.merits.findMany({
-    where: and(eq(merits.checked, false), gte(merits.date, sub(new Date(), { hours: 24 }))),
+    where: and(
+      eq(merits.imported, false),
+      eq(merits.checked, false),
+      gt(merits.date, cutoff),
+      lte(merits.date, new Date()),
+    ),
     with: { post: true },
     orderBy: [desc(merits.created_at)],
     limit,

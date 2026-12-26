@@ -1,3 +1,4 @@
+import { retentionLive } from '##/domain/posts/retention';
 import { and, asc, count, desc, eq, gt, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 
 import { getBoardsByIdMap } from '##/domain/posts/boards';
@@ -8,6 +9,7 @@ import {
   notifications,
   posts,
   postsVersions,
+  postMentionInputs,
   telegramOutbox,
   topics,
   users,
@@ -323,7 +325,20 @@ export async function getAdminPostInspection(postId: number) {
     await Promise.all([
       db.select().from(posts).where(eq(posts.post_id, postId)).limit(1),
       getBoardsByIdMap(),
-      db.select({ total: count() }).from(postsVersions).where(eq(postsVersions.post_id, postId)),
+      retentionLive()
+        ? db
+            .select({ total: count() })
+            .from(postMentionInputs)
+            .where(
+              and(
+                eq(postMentionInputs.post_id, postId),
+                eq(postMentionInputs.telegram_pending, true),
+              ),
+            )
+        : db
+            .select({ total: count() })
+            .from(postsVersions)
+            .where(eq(postsVersions.post_id, postId)),
       db
         .select({
           id: notifications.id,

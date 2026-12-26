@@ -34,6 +34,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'post_id',
     'topic_id',
     'checked',
+    'imported',
     'created_at',
     'updated_at',
   ],
@@ -47,6 +48,7 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'created_at',
     'updated_at',
     'post_id',
+    'alert_since',
   ],
   modlog_scrape_state: ['id', 'fingerprints', 'updated_at'],
   notification_apikeys: ['id', 'api_key', 'telegram_id', 'created_at', 'updated_at'],
@@ -73,7 +75,49 @@ const EXPECTED_TABLES: Record<string, string[]> = {
     'created_at',
     'updated_at',
     'board_id',
+    'last_seen_at',
+    'last_seen_key',
+    'last_edit_date',
+    'deleted_at',
+    'search_revision',
   ],
+  post_import_state: ['id', 'cursor', 'scanned', 'reconciled_indices', 'closed_at'],
+  post_import_ledger: ['post_id', 'dirty', 'problem', 'receipts'],
+  posts_latest: ['post_id', 'title', 'content'],
+  post_archives: [
+    'id',
+    'post_id',
+    'title',
+    'content',
+    'source',
+    'archived_at',
+    'edit_date',
+    'content_hash',
+    'legacy_edit_numbers',
+  ],
+  post_capture_requests: [
+    'id',
+    'post_id',
+    'account',
+    'requested_at',
+    'status',
+    'archive_id',
+    'verified_at',
+  ],
+  post_mention_inputs: [
+    'id',
+    'post_id',
+    'new_title',
+    'new_content',
+    'trigger',
+    'body_hash',
+    'initial',
+    'telegram_pending',
+    'simplex_pending',
+    'expires_at',
+    'created_at',
+  ],
+  post_search_pending: ['post_id', 'revision', 'retry_at'],
   posts_addresses: ['id', 'address', 'coin', 'post_id', 'created_at', 'updated_at'],
   posts_history: [
     'id',
@@ -140,9 +184,9 @@ const EXPECTED_TABLES: Record<string, string[]> = {
 };
 
 describe('Drizzle schema', () => {
-  test('defines all 28 managed tables with exact column names', () => {
+  test('defines all managed tables with exact column names', () => {
     const tables = Object.values(schema).filter((value) => is(value, PgTable));
-    expect(tables).toHaveLength(28);
+    expect(tables).toHaveLength(Object.keys(EXPECTED_TABLES).length);
 
     const byName = new Map<string, (typeof tables)[number]>(
       tables.map((table) => [getTableName(table), table]),

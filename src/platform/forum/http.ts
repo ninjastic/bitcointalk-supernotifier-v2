@@ -5,6 +5,14 @@ import axios, {
 } from 'axios';
 import iconv from 'iconv-lite';
 import UserAgent from 'user-agents';
+import logger from '##/platform/logger';
+
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    observedAt?: Date;
+    postFetch?: { trigger: string; dueAt?: number; verification?: boolean };
+  }
+}
 
 const INTERVAL_MS = 1000;
 
@@ -55,7 +63,23 @@ const dispatchNextRequest = () => {
   Promise.resolve()
     .then(() => {
       // Axios copied the defaults at enqueue time. Login may have refreshed them since.
+      const observedAt = new Date();
+      const fetch = request.config.postFetch;
+      if (fetch) {
+        // Count network attempts, including authentication retries, only once
+        // for a request shared by multiple recent-post readers.
+        logger.info(
+          {
+            trigger: fetch.trigger,
+            requests: 1,
+            verification: fetch.verification,
+            delayMs: fetch.dueAt ? Math.max(0, +observedAt - fetch.dueAt) : undefined,
+          },
+          'Forum fetch',
+        );
+      }
       for (const { config } of request.waiters) {
+        config.observedAt = observedAt;
         config.headers.set('Cookie', api.defaults.headers.Cookie);
       }
       return requestAdapter(request.config);

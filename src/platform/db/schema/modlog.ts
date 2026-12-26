@@ -27,8 +27,10 @@ export const modlog = pgTable(
       .notNull()
       .$onUpdate(() => new Date()),
     post_id: integer('post_id'),
+    alert_since: timestamp('alert_since', { withTimezone: true }),
   },
   (table) => [
+    index('modlog_created_at_idx').on(table.created_at),
     index('modlog_type_checked_created_at_idx').on(
       table.type,
       table.checked,

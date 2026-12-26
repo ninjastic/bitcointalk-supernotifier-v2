@@ -52,7 +52,7 @@ import { findUserByTelegramId } from '##/domain/users/users';
 import { runTelegramJob } from '##/apps/telegram/send';
 import { sendApiNotification } from '##/apps/telegram/notifications/send-api-notification';
 import { sendTrackedTopicNotification } from '##/apps/telegram/notifications/send-tracked-topic-notification';
-import Checker from '##/apps/simplex/checker';
+import Checker, { retryStillFresh } from '##/apps/simplex/checker';
 import { handleChatMessage, handlers } from '##/apps/simplex/handlers';
 import Db from '##/apps/simplex/db';
 
@@ -289,7 +289,7 @@ async function checkRecipients() {
       (2003,22,'Delete me','Another',8000,'Text',now(),1);
     INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id)
       VALUES (1,'Donor',888,'Writer',902,now(),2002,21);
-    INSERT INTO modlog(type,user_id) VALUES ('nuke_user',0), ('sig_ban',902), ('sig_ban_removed',902);
+    INSERT INTO modlog(type,user_id,alert_since) VALUES ('nuke_user',0,NULL), ('sig_ban',902,now()), ('sig_ban_removed',902,now());
   `);
   await pool.query('UPDATE users SET min_tracked_board_posts=3 WHERE telegram_id=805');
   await checkPosts();
@@ -593,7 +593,57 @@ async function simplex() {
     await checker.run();
     assert.equal(messages.length, 4);
     assert.equal(messages.filter((text) => text.includes('msg4001')).length, 2);
+    // Old posts cannot notify even when their local creation time is new.
+    await pool.query(`INSERT INTO posts(post_id,topic_id,title,author,author_uid,content,date)
+      VALUES (3999,40,'Hello','Other',403,'Hello @SimpleUser',now()-interval '7 days')`);
+    await checker.run();
+    assert.equal(messages.length, 4);
+    assert.equal(await retryStillFresh('postNotification:12:3999'), false);
+    const awards =
+      await pool.query(`INSERT INTO merits(amount,sender,sender_uid,receiver,receiver_uid,date,post_id,topic_id,imported,checked)
+      VALUES (2,'Other',403,'SimpleUser',401,now(),3999,40,false,false),
+      (3,'Other',403,'SimpleUser',401,now()-interval '10 days',3999,40,false,false),
+      (4,'Other',403,'SimpleUser',401,now(),3999,40,true,true) RETURNING id`);
+    await checker.run();
+    assert.equal(messages.length, 5);
+    assert.equal(await retryStillFresh('meritNotification:12:' + awards.rows[0].id), true);
+    assert.equal(await retryStillFresh('meritNotification:12:' + awards.rows[1].id), false);
+
+    // Telegram can finish first. SimpleX must receive the automatic snapshot
+    // and ignore a newer observation made by a manual import.
+    const { observePage } = await import('../../src/domain/posts/retention.js');
+    await pool.query('UPDATE post_import_state SET closed_at=now() WHERE id=1');
+    process.env.POST_RETENTION = 'live';
+    const row = {
+      post_id: 4010,
+      topic_id: 40,
+      title: 'Hello',
+      content: 'Hi @SimpleUser',
+      author: 'Other',
+      author_uid: 403,
+      date: new Date(Date.now() - 60_000),
+    };
+    await observePage([row], { at: new Date(), trigger: 'import' });
+    await checker.run();
+    assert.equal(messages.length, 5);
+    await observePage([row], { at: new Date(), trigger: 'merit' });
+    await observePage([{ ...row, content: 'newer' }], {
+      at: new Date(Date.now() + 500),
+      trigger: 'import',
+    });
+    await checkPosts();
+    await checker.run();
+    await checker.run();
+    assert.equal(messages.length, 6);
+    assert.ok(messages[5].includes('msg4010'));
+    const receipt = await pool.query(
+      'SELECT telegram_pending,simplex_pending,new_content FROM post_mention_inputs WHERE post_id=4010',
+    );
+    assert.deepEqual(receipt.rows, [
+      { telegram_pending: false, simplex_pending: false, new_content: '' },
+    ]);
   } finally {
+    process.env.POST_RETENTION = 'legacy';
     sqlite.close();
   }
 }
